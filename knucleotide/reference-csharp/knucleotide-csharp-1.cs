@@ -153,7 +153,8 @@ public static class KNucleotide
     {
         var sb = new StringBuilder();
         double percent = 100.0 / freq.Select(x => x.Value).Sum();
-        foreach (var kv in freq.OrderByDescending(i => i.Value))
+        // Fixed-length keys encode A, C, G, T in lexical order.
+        foreach (var kv in freq.OrderByDescending(i => i.Value).ThenBy(i => i.Key))
         {
             var keyChars = new char[fragmentLength];
             var key = kv.Key;
@@ -194,8 +195,8 @@ public static class KNucleotide
                 bytes[i] = tonum[bytes[i]];
         });
 
-        var task18 = Count(18, 34359738367, d => WriteCount(d, "GGTATTTTAATTTATAGT"));
-        var task12 = Count(12, 8388607, d => WriteCount(d, "GGTATTTTAATT"));
+        var task18 = Count(18, (1L << 34) - 1, d => WriteCount(d, "GGTATTTTAATTTATAGT"));
+        var task12 = Count(12, (1L << 22) - 1, d => WriteCount(d, "GGTATTTTAATT"));
         var task6 = Count(6, 0b1111111111, d => WriteCount(d, "GGTATT"));
         var task1 = Count(1, 0, d => WriteFrequencies(d, 1));
         var task2 = Count(2, 0b11, d => WriteFrequencies(d, 2));

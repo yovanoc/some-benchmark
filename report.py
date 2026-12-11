@@ -3,7 +3,7 @@
 every algorithm into one self-contained HTML page, report.html: one row per benchmark, one column
 per language, each cell the best program of that language, ranked in its row. The data of the
 report.html of every git tag is embedded too, so that the page can show the earlier versions."""
-import collections, io, json, os, pathlib, platform, re, shlex, subprocess, sys, tarfile, tempfile, time
+import collections, io, json, os, pathlib, re, shlex, subprocess, sys, tarfile, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent
 # Version of the report, shown on the page.
@@ -46,9 +46,13 @@ def table_rows(table):
                               'build': read(bins / f"{r['name']}.cmd"),
                               'run': read(bins / f"{r['name']}.run").replace(f'{ROOT}/', '')})
             base = bins / f'{name}{SUFFIX}'
+            digest = read(base.with_suffix('.stdout-sha256'))
+            if digest and not re.fullmatch(r'[0-9a-f]{64}', digest):
+                sys.exit(f'{base}: invalid stdout SHA-256')
             slow = read(base.with_suffix('.slow')).split()
             env = dict(l.split('=', 1) for l in read(base.with_suffix('.env')).splitlines() if '=' in l)
             rows.append({'algo': algo, 'size': read(base.with_suffix('.size')), 'programs': progs, 'env': env,
+                         'model': read(base.with_suffix('.model')), 'stdoutSha256': digest,
                          'slow': [{'name': n, 'lang': n.split('-')[0]} for n in slow]})
             break
     return rows, newest
@@ -321,9 +325,10 @@ multi, t1 = table_rows('multi')
 single, t2 = table_rows('single')
 if not multi and not single:
     sys.exit(f'no results{SUFFIX}.json found: run make bench first')
-model = next((l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),
-             platform.processor())
-data = {'version': VERSION, 'cpu': CPU, 'model': model, 'date': time.strftime('%Y-%m-%d', time.localtime(max(t1, t2))),
+models = {row['model'] for row in multi + single}
+model = models.pop() if len(models) == 1 else 'modèles multiples ou non renseignés'
+data = {'version': VERSION, 'cpu': CPU, 'model': model or 'modèle CPU non renseigné',
+        'date': time.strftime('%Y-%m-%d', time.localtime(max(t1, t2))),
         'maxTime': 5, 'langs': LANGS, 'tables': {'multi': multi, 'single': single}}
 # Notes of report-notes.txt ("algo label: text"), attached to their programs.
 notes = {}

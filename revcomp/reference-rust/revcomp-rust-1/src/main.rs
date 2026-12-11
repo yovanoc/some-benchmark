@@ -138,8 +138,10 @@ struct Sequence<'a> {
 
 impl<'a> Sequence<'a> {
     fn from_slice(data: &'a mut [u8]) -> Option<Sequence<'a>> {
+        let len = data.len();
         match memchr(b'\n', data) {
             Some(pos) => Some(Sequence { buf: data, content_offset: pos + 1 }),
+            None if len > 0 => Some(Sequence { buf: data, content_offset: len }),
             None => None,
         }
     }
@@ -149,14 +151,24 @@ impl<'a> Sequence<'a> {
     }
 
     fn get_content_mut(&mut self) -> &mut [u8] {
-        // remove header and last character (\n)
-        let end = self.buf.len() - 1;
+        // remove header and the final line feed, when present
+        let end = cmp::max(
+            self.content_offset,
+            if self.buf.last() == Some(&b'\n') {
+                self.buf.len() - 1
+            } else {
+                self.buf.len()
+            },
+        );
         &mut self.buf[self.content_offset..end]
     }
 
     /// reverse and complement the whole sequence
     fn reverse_complement(&mut self) {
         let mut content = self.get_content_mut();
+        if content.is_empty() {
+            return;
+        }
         let block_bytes = BLOCK_ROWS * (LINE_LEN + 1);
         let trailing_len = content.len() % (LINE_LEN + 1);
 
@@ -286,6 +298,9 @@ impl<R: Read> SequenceReader<R> {
             };
 
             self.eof_reached = read_len != READ_SIZE;
+            if self.buf.is_empty() {
+                return None;
+            }
 
             // find next header
             let offset = cmp::min(cmp::max(old_len, 1), self.buf.len());

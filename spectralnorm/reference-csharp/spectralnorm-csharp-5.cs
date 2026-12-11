@@ -54,7 +54,7 @@ namespace SpectralNorm
             Parallel.For(0, n, i =>
             {
                 var sum = Vector128<double>.Zero;
-                for (var j = 0; j < n; j += 2)
+                for (var j = 0; j + 1 < n; j += 2)
                 {
                     var b = Sse2.LoadVector128(v + j);
                     var a = Vector128.Create(A(i, j), A(i, j + 1));
@@ -63,6 +63,7 @@ namespace SpectralNorm
 
                 var add = Sse3.HorizontalAdd(sum, sum);
                 var value = Unsafe.As<Vector128<double>, double>(ref add);
+                if ((n & 1) != 0) value += v[n - 1] / A(i, n - 1);
                 Unsafe.WriteUnaligned(outv + i, value);
             });
         }
@@ -73,7 +74,7 @@ namespace SpectralNorm
             Parallel.For(0, n, i =>
             {
                 var sum = Vector128<double>.Zero;
-                for (var j = 0; j < n; j += 2)
+                for (var j = 0; j + 1 < n; j += 2)
                 {
                     var b = Sse2.LoadVector128(v + j);
                     var a = Vector128.Create(A(j, i), A(j + 1, i));
@@ -82,6 +83,7 @@ namespace SpectralNorm
 
                 var add = Sse3.HorizontalAdd(sum, sum);
                 var value = Unsafe.As<Vector128<double>, double>(ref add);
+                if ((n & 1) != 0) value += v[n - 1] / A(n - 1, i);
                 Unsafe.WriteUnaligned(outv + i, value);
             });
         }

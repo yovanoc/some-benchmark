@@ -6,9 +6,12 @@
 package main
 
 /*
-#cgo LDFLAGS: -static -lzstd
-#include <windows.h>
+#cgo windows LDFLAGS: -static -lzstd
+#cgo !windows LDFLAGS: -lzstd
 #include <zstd.h>
+
+#ifdef _WIN32
+#include <windows.h>
 
 // The monotonic clock of Go is too coarse on Windows for runs of a few milliseconds.
 static unsigned long long nanoseconds(void) {
@@ -18,6 +21,16 @@ static unsigned long long nanoseconds(void) {
     QueryPerformanceCounter(&c);
     return (unsigned long long) ((double) c.QuadPart * 1e9 / (double) f.QuadPart);
 }
+#else
+#include <stdlib.h>
+#include <time.h>
+
+static unsigned long long nanoseconds(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) abort();
+    return (unsigned long long) t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+#endif
 */
 import "C"
 

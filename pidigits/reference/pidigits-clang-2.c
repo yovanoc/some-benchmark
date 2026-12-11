@@ -31,6 +31,8 @@ int main(int argc, char **argv)
 #endif
     int k = 1, k2, i = 0;
     int n = atoi(argv[1]);
+    if (n <= 0)
+        return 0;
 
     mpz_init(u);
     mpz_init(v);

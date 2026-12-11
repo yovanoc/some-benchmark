@@ -21,20 +21,14 @@ unsafe class Program
 
         var n = int.Parse(args[0]);
 
-        // use a buffer before writing to the console
-        // repeated writes to the console are expensive in my testing on
-        // windows (cmd.exe), at least. it *may* be different for linux
-        //
-        // create a buffer:
-        // 10 digits, 1 tab, 1 colon, length of digits, times the amount of rows.
-        // it's not exactly the size of the output, but it's big enough.
-        //
-        // we also manually handle it because muh nanoseconds.
-        char* builder = stackalloc char[(10 + 1 + 1 + args[0].Length) * n];
+        if (n <= 0)
+            return;
 
-        // maintain a pointer to the start of the buffer - we'll be writing and
-        // incrementing builder as we append characters
-        var builderStart = builder;
+        // Bound each row by the maximum width of its running count.
+        int digits = n.ToString().Length;
+        int rows = n / 10 + (n % 10 == 0 ? 0 : 1);
+        Span<char> builder = new char[checked(rows * (10 + 1 + 1 + digits + 1))];
+        int written = 0;
 
         GmpBindings.mpz_init(&temp1);
         GmpBindings.mpz_init(&temp2);
@@ -70,22 +64,23 @@ unsafe class Program
 
             // digit is a number from 0 to 9, so we can just append a single
             // character here
-            *builder++ = (char)('0' + digit);
+            builder[written++] = (char)('0' + digit);
 
             // comparison from java-3 program
-            if (++i % 10 == 0)
+            if (++i % 10 == 0 || i == n)
             {
-                *builder++ = '\t';
-                *builder++ = ':';
+                var remainder = i % 10;
+                if (remainder != 0)
+                    for (int pad = remainder; pad < 10; pad++)
+                        builder[written++] = ' ';
 
-                // we pass in int.MaxValue to ignore bounds checking since we
-                // know that the buffer is large enough to handle any writes we
-                // may make
-                i.TryFormat(new Span<char>(builder, int.MaxValue),
-                        out var charsWritten);
-                builder += charsWritten;
+                builder[written++] = '\t';
+                builder[written++] = ':';
 
-                *builder++ = '\n';
+                i.TryFormat(builder.Slice(written, digits), out var charsWritten);
+                written += charsWritten;
+
+                builder[written++] = '\n';
             }
 
             // eliminate digit
@@ -94,10 +89,7 @@ unsafe class Program
             GmpBindings.mpz_mul_ui(&numerator, &numerator, 10);
         }
 
-        // we have to use Console.Out instead of Console.WriteLine because
-        // Console.Out has a method for printing a ROS
-        Console.Out.Write(new ReadOnlySpan<char>(
-                builderStart, (int)(builder - builderStart)));
+        Console.Out.Write(builder[..written]);
 
         // a lot of the pidigit implementations have memory leaks, we don't ;)
         GmpBindings.mpz_clear(&temp1);

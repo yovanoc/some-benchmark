@@ -29,6 +29,7 @@ proc sub(r, a, b: ptr Mpz) {.importc: "mpz_sub".}
 
 proc main() =
   let n = if paramCount() > 0: parseInt(paramStr(1)) else: 27
+  if n <= 0: return
   var numbers: array[6, Mpz]
   let
     n1 = addr numbers[0]

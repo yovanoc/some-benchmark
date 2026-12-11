@@ -44,9 +44,8 @@ public class Program
 
         // End Setup
         // Thread Setup
-        var nThreads = 4;
-        var maxBlocks = 96 / 4;
-        _blockCount = maxBlocks * nThreads;
+        _blockCount = Math.Min(96, factorials[_n]);
+        var nThreads = Math.Min(Environment.ProcessorCount, _blockCount);
         _blockSize = factorials[_n] / _blockCount;
         var threads = new Thread[nThreads];
         for (var i = 1; i < nThreads; i++)
@@ -83,14 +82,16 @@ public class Program
         var n = _n;
         var factorials = _factorials;
         var blockSize = _blockSize;
+        var blockRemainder = factorials[n] % Math.Min(96, factorials[n]);
         while ((blockId = Interlocked.Decrement(ref _blockCount)) >= 0)
         {
             // First permutation in block
             var next = ramp;
             var i = n;
-            var j = blockSize * blockId;
+            var j = blockSize * blockId + Math.Min(blockId, blockRemainder);
             var countVector = c0;
-            var blockLeft = blockSize;
+            var blockLeft = blockSize + (blockId < blockRemainder ? 1 : 0);
+            var checksumSign = (j & 1) == 0 ? 1 : -1;
             var mask = Sse2.Subtract(ramp, Vector128.Create((byte)i));
             while (i-- > 0)
             {
@@ -130,7 +131,8 @@ public class Program
                         first = Sse2.ConvertToInt32(v3.AsInt32());
                     }
 
-                    checksum += flips;
+                    checksum += checksumSign * flips;
+                    checksumSign = -checksumSign;
                     if (flips > maxFlips) maxFlips = flips;
                 }
 
@@ -157,7 +159,8 @@ public class Program
                         first = Sse2.ConvertToInt32(v3.AsInt32());
                     }
 
-                    checksum -= flips;
+                    checksum += checksumSign * flips;
+                    checksumSign = -checksumSign;
                     if (flips > maxFlips) maxFlips = flips;
                 }
 

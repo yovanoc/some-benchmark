@@ -36,9 +36,9 @@ fn baseIdx(i: vec4) vec4 {
     return i * (i + vec1to4(1)) * vec1to4(0.5) + vec1to4(1);
 }
 
-fn multAvGeneric(comptime transpose: bool, first: usize, dst: []vec4, src: []const vec4) void {
+fn multAvGeneric(comptime transpose: bool, first: usize, dst: []vec4, src: []const vec4, n: usize) void {
     @setFloatMode(.optimized);
-    const srcVals = std.mem.bytesAsSlice(f64, std.mem.sliceAsBytes(src));
+    const srcVals = std.mem.bytesAsSlice(f64, std.mem.sliceAsBytes(src))[0..n];
     var ti = vec1to4(@as(f64, @floatFromInt(first * 4))) + if (transpose) vec4{ 1, 2, 3, 4 } else vec4{ 0, 1, 2, 3 };
     for (dst) |*res| {
         var idx = if (transpose) baseIdx(ti - vec1to4(1)) else baseIdx(ti) + ti;
@@ -52,18 +52,18 @@ fn multAvGeneric(comptime transpose: bool, first: usize, dst: []vec4, src: []con
     }
 }
 
-fn multAv(first: usize, last: usize, dst: []vec4, src: []const vec4) void {
-    return multAvGeneric(false, first, dst[first..last], src);
+fn multAv(first: usize, last: usize, dst: []vec4, src: []const vec4, n: usize) void {
+    return multAvGeneric(false, first, dst[first..last], src, n);
 }
 
-fn multAtv(first: usize, last: usize, dst: []vec4, src: []const vec4) void {
-    return multAvGeneric(true, first, dst[first..last], src);
+fn multAtv(first: usize, last: usize, dst: []vec4, src: []const vec4, n: usize) void {
+    return multAvGeneric(true, first, dst[first..last], src, n);
 }
 
-fn multAtAv(tasks: []std.Thread, dest: []vec4, src: []const vec4, temp: []vec4) !void {
+fn multAtAv(tasks: []std.Thread, dest: []vec4, src: []const vec4, temp: []vec4, n: usize) !void {
     std.debug.assert(dest.len == src.len and src.len == temp.len);
-    try runInParallel(tasks, dest.len, multAv, .{ temp, src });
-    try runInParallel(tasks, dest.len, multAtv, .{ dest, temp });
+    try runInParallel(tasks, dest.len, multAv, .{ temp, src, n });
+    try runInParallel(tasks, dest.len, multAtv, .{ dest, temp, n });
 }
 
 fn setOnes(first: usize, last: usize, dst: []vec4) void {
@@ -84,7 +84,9 @@ fn aggregateResults(first: usize, last: usize, u: []const vec4, v: []const vec4,
 
 fn originalMain() !void {
     const n = try get_n();
-    const len = n / @typeInfo(vec4).vector.len;
+    if (n == 0) return error.InvalidDimension;
+    const vector_len = @typeInfo(vec4).vector.len;
+    const len = n / vector_len + @intFromBool(n % vector_len != 0);
 
     const allocator = std.heap.c_allocator;
     const u = try allocator.alloc(vec4, len);
@@ -102,13 +104,19 @@ fn originalMain() !void {
 
     var times: usize = 0;
     while (times < 10) : (times += 1) {
-        try multAtAv(tasks, v, u, temp);
-        try multAtAv(tasks, u, v, temp);
+        try multAtAv(tasks, v, u, temp, n);
+        try multAtAv(tasks, u, v, temp, n);
     }
 
     var vbv: f64 = 0;
     var vv: f64 = 0;
-    try runInParallel(tasks, u.len, aggregateResults, .{ u, v, &vbv, &vv });
+    try runInParallel(tasks, n / vector_len, aggregateResults, .{ u, v, &vbv, &vv });
+    const u_vals = std.mem.bytesAsSlice(f64, std.mem.sliceAsBytes(u));
+    const v_vals = std.mem.bytesAsSlice(f64, std.mem.sliceAsBytes(v));
+    for (n / vector_len * vector_len..n) |i| {
+        vbv += u_vals[i] * v_vals[i];
+        vv += v_vals[i] * v_vals[i];
+    }
     const res = std.math.sqrt(vbv / vv);
 
     const stdout = compatStdout();

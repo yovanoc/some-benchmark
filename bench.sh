@@ -29,10 +29,9 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TENORC=${TENORC:-tenorc}
 # Stack reserve of each Tenor virtual thread: 512K (the smallest accepted) in place of 1M. The
-# runtime makes a large part of every stack resident even for a thread that only sleeps, so the
-# memory of threadring and virtualthreads is proportional to it (half as much at 512K, no slower).
-# A runtime setting, like GOMAXPROCS or -XX:ActiveProcessorCount for the others; set it to 1M
-# for the runtime's default.
+# runtime can make part of each stack resident; the RSS and timing effects depend on the target.
+# Like GOMAXPROCS or -XX:ActiveProcessorCount, this setting is part of the measured configuration.
+# Set it to 1M for the runtime's default.
 export TENOR_VT_STACK_RESERVE=${TENOR_VT_STACK_RESERVE:-512K}
 FILTER=${FILTER:-}
 LANGS=${LANGS:-}
@@ -391,13 +390,23 @@ runs_of() { # prints "label<TAB>command" for every built implementation, filtere
 # Logical CPUs to pin N threads to: one per physical core (lowest SMT sibling), skipping core 0
 # when there are more cores than N; SMT siblings are added when N exceeds the cores.
 pin_cpus() { # n
-    local n=$1
-    lscpu -p=CPU,CORE 2>/dev/null | grep -v '^#' | sort -t, -k2,2n -k1,1n | awk -F, -v n="$n" '
+    local n=$1 allowed
+    allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status) || return 1
+    lscpu -p=CPU,CORE 2>/dev/null | grep -v '^#' | sort -t, -k2,2n -k1,1n | awk -F, -v n="$n" -v allowed="$allowed" '
+        BEGIN {
+            count = split(allowed, ranges, ",")
+            for (i = 1; i <= count; i++) {
+                parts = split(ranges[i], ends, "-")
+                for (cpu = ends[1]+0; cpu <= ends[parts]+0; cpu++) usable[cpu] = 1
+            }
+        }
+        !($1 in usable) { next }
         { if (!($2 in first)) { first[$2] = $1; cores[++nc] = $2 } else { extra[++ne] = $1 } }
         END {
             start = (nc > n) ? 2 : 1; k = 0
             for (i = start; i <= nc && k < n; i++) { out = out (k ? "," : "") first[cores[i]]; k++ }
             for (i = 1; i <= ne && k < n; i++) { out = out "," extra[i]; k++ }
+            if (k != n) exit 1
             print out
         }'
 }
@@ -411,8 +420,8 @@ setup_cpu() {
         TOKIO_WORKER_THREADS=$BENCH_CPU DOTNET_PROCESSOR_COUNT=$BENCH_CPU \
         JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-XX:ActiveProcessorCount=$BENCH_CPU"
     if [[ $BENCH_PIN != 0 ]] && have taskset; then
-        local cpus; cpus=$(pin_cpus "$BENCH_CPU")
-        [[ -n $cpus ]] && RUN_PREFIX=(taskset -c "$cpus")
+        local cpus; cpus=$(pin_cpus "$BENCH_CPU") || { log "cannot pin $BENCH_CPU CPUs within the allowed affinity mask"; exit 2; }
+        RUN_PREFIX=(taskset -c "$cpus")
         CPU_DESC=", BENCH_CPU=$BENCH_CPU on CPUs $cpus"
     else
         CPU_DESC=", BENCH_CPU=$BENCH_CPU, not pinned"
@@ -432,23 +441,32 @@ setup_algo() {
 
 cmd_check() {
     setup_algo "$1"
-    local expected=$ALGO_DIR/expected.txt label cmd out rc bad=0
+    local expected=$ALGO_DIR/expected.txt label cmd out rc bad=0 checked=0
     [[ -f $expected ]] || expected=$ALGO_DIR/expected.bin
+    if (( $# == 3 )); then
+        expected=$3
+        [[ -f $expected && -r $expected ]] || { log "missing output oracle: $expected"; return 2; }
+        use_size "$2"
+        DEFAULT_ARGS=$RUN_ARGS INPUT=$RUN_INPUT
+        log "checking benchmark workload: $SIZE_DESC (stdin: $INPUT)"
+    fi
     out=$(mktemp)
-    log "== check $ALGO (args: ${DEFAULT_ARGS:-none}${INPUT:+, stdin: input.txt}$CPU_DESC)"
+    log "== check $ALGO (args: ${DEFAULT_ARGS:-none}${INPUT:+, stdin: $INPUT}$CPU_DESC)"
     while IFS=$'\t' read -r label cmd; do
+        checked=1
         # shellcheck disable=SC2086
         "${RUN_PREFIX[@]}" timeout 120 $cmd $DEFAULT_ARGS <"${INPUT:-/dev/null}" >"$out" 2>/dev/null
         rc=$?
         if ((rc != 0)); then
             fail "$label" "exit code $rc"; bad=1
-        elif cmp -s "$out" "$expected" || { [[ $expected == *.txt ]] && cmp -s "$out" <(tr -d '\r' <"$expected"); }; then
+        elif cmp -s "$out" "$expected"; then
             ok "$label"
         else
             fail "$label" "output differs from ${expected##*/}"; bad=1
         fi
     done < <(runs_of)
     rm -f "$out"
+    if (( ! checked )); then log "no matching program checked"; return 2; fi
     return $bad
 }
 
@@ -478,7 +496,7 @@ declare -A LADDER=(
 # Sets SIZE_MULTI, SIZE_SINGLE and SINGLE_LIST from the line of ALGO in bench-sizes.txt.
 read_sizes() {
     local line
-    line=$(grep -E "^$ALGO[[:space:]]*\|" "$SIZES_FILE" 2>/dev/null | head -n1)
+    line=$(grep -E "^${ALGO}[[:space:]]*\|" "$SIZES_FILE" 2>/dev/null | head -n1)
     [[ -n $line ]] || { log "no line for $ALGO in ${SIZES_FILE#"$ROOT"/}"; exit 2; }
     IFS='|' read -r _ SIZE_MULTI SIZE_SINGLE SINGLE_LIST <<<"$line"
     SIZE_MULTI=$(echo $SIZE_MULTI) SIZE_SINGLE=$(echo $SIZE_SINGLE) SINGLE_LIST=$(echo $SINGLE_LIST)
@@ -537,63 +555,92 @@ time_run() { # command...
 }
 
 # ---------------------------------------------------------------------------- bench
-bench_table() { # table size
+bench_table() ( # table size
     local table=$1 size=$2 label cmd ms hf=() slow=()
     use_size "$size"
     log ""
     log "== bench $ALGO, $table ($SIZE_DESC$CPU_DESC)"
+    # Stage exports: Hyperfine may write a partial file before exiting nonzero.
+    local tmp
+    tmp=$(mktemp -d "$BIN/.results.XXXXXX") || return 1
+    trap 'rm -rf "$tmp"' EXIT
+    if [[ -n ${BENCH_EXPECTED:-} && ! -f $BENCH_EXPECTED ]]; then
+        log "missing output oracle: $BENCH_EXPECTED"; return 2
+    fi
     # One trial run each: leaves out what fails or exceeds MAX_TIME (hyperfine has no timeout).
     while IFS=$'\t' read -r label cmd; do
         # shellcheck disable=SC2086
         if ms=$(time_run $cmd); then
+            if [[ -n ${BENCH_EXPECTED:-} ]]; then
+                # Outside Hyperfine: compare the complete output using the same input and arguments.
+                # shellcheck disable=SC2086
+                "${RUN_PREFIX[@]}" timeout 120 $cmd $RUN_ARGS <"$RUN_INPUT" >"$tmp/stdout" &&
+                    cmp -s "$tmp/stdout" "$BENCH_EXPECTED" || { log "$label: output validation failed ($SIZE_DESC)"; return 1; }
+            fi
             hf+=(-n "$label" "$cmd${RUN_ARGS:+ $RUN_ARGS}")
         else
             slow+=("$label")
         fi
     done < <(runs_of_table "$table")
     ((${#slow[@]})) && log "${YEL}left out (failed or slower than ${MAX_TIME}s): ${slow[*]}${RST}"
-    ((${#hf[@]})) || { log "nothing to run"; return; }
+    ((${#hf[@]})) || { log "no eligible program measured for $table"; return 2; }
+    # Record the checked bytes (not the oracle path, which may be private).
+    : >"$tmp/run.stdout-sha256" || return 1
+    if [[ -n ${BENCH_EXPECTED:-} ]]; then
+        sha256sum <"$tmp/stdout" | cut -d' ' -f1 >"$tmp/run.stdout-sha256" || return 1
+        rm -f "$tmp/stdout" || return 1
+    fi
     local res="$BIN/results-$table${BENCH_CPU:+-cpu$BENCH_CPU}"
     [[ $table == all ]] && res="$BIN/results${BENCH_CPU:+-cpu$BENCH_CPU}"
-    # For make report: the size of the run and the implementations left out of it.
-    printf '%s\n' "$SIZE_DESC" >"$res.size"
+    # shellcheck disable=SC2086
+    "${RUN_PREFIX[@]}" hyperfine -N --warmup 1 --input "$RUN_INPUT" \
+        --export-markdown "$tmp/run.md" --export-json "$tmp/run.json" \
+        $HYPERFINE_OPTS "${hf[@]}"
+    local rc=$?
+    ((rc == 0)) || return "$rc"
+    printf '%s\n' "$SIZE_DESC" >"$tmp/run.size" || return 1
+    printf '%s\n' "${slow[@]}" >"$tmp/run.slow" || return 1
     # The runtime environment of the run: variables set for the programs, and the CPUs they are pinned to.
     {
         local v
         for v in BENCH_CPU OMP_NUM_THREADS RAYON_NUM_THREADS TOKIO_WORKER_THREADS GOMAXPROCS \
             DOTNET_PROCESSOR_COUNT JAVA_TOOL_OPTIONS TENOR_VT_STACK_RESERVE; do
-            [[ -n ${!v} ]] && printf '%s=%s\n' "$v" "${!v}"
+            [[ -n ${!v-} ]] && printf '%s=%s\n' "$v" "${!v}"
         done
-        ((${#RUN_PREFIX[@]})) && printf 'PIN=%s\n' "${RUN_PREFIX[*]}"
-    } >"$res.env"
-    printf '%s\n' "${slow[@]}" >"$res.slow"
-    # shellcheck disable=SC2086
-    "${RUN_PREFIX[@]}" hyperfine -N --warmup 1 --input "$RUN_INPUT" \
-        --export-markdown "$res.md" --export-json "$res.json" \
-        $HYPERFINE_OPTS "${hf[@]}"
+        if ((${#RUN_PREFIX[@]})); then printf 'PIN=%s\n' "${RUN_PREFIX[*]}"; fi
+    } >"$tmp/run.env" || return 1
+    : >"$tmp/run.model" || return 1
+    if [[ -r /proc/cpuinfo ]]; then
+        LC_ALL=C awk -F ': *' '/^model name[[:space:]]*:/ { print $2; exit }' /proc/cpuinfo >"$tmp/run.model" || return 1
+    fi
+    local ext
+    for ext in md env size slow model stdout-sha256 json; do mv "$tmp/run.$ext" "$res.$ext" || return 1; done
     log "${DIM}results: ${res#"$ROOT"/}.md${RST}"
-}
+)
 
 cmd_bench() {
     setup_algo "$1"; shift
     read_sizes
-    local multi=${*:-$SIZE_MULTI} single=${ARGS_SINGLE:-$SIZE_SINGLE}
+    local measured=0 multi=${*:-$SIZE_MULTI} single=${ARGS_SINGLE:-$SIZE_SINGLE}
     if [[ $SINGLE_LIST == all ]]; then
         bench_table all "$multi"
         return
     fi
     if [[ $TABLE != single && $multi != - ]] && [[ -n $(runs_of_table multi) ]]; then
-        bench_table multi "$multi"
+        bench_table multi "$multi" || return $?
+        measured=1
     fi
     if [[ $TABLE != multi && $single != - ]] && [[ -n $(runs_of_table single) ]]; then
-        bench_table single "$single"
+        bench_table single "$single" || return $?
+        measured=1
     fi
+    ((measured)) || { log "no matching program measured for $ALGO"; return 2; }
 }
 
 # ---------------------------------------------------------------------------- calibrate
 # Smallest size of the ladder on which the fastest implementation of a table runs >= 60 ms.
 calibrate_table() { # table
-    local size label cmd ms best runs=() i
+    local size label cmd ms best last_valid= runs=() i
     declare -A out=()
     mapfile -t runs < <(runs_of_table "$1")
     ((${#runs[@]})) || { echo -; return; }
@@ -613,9 +660,15 @@ calibrate_table() { # table
             [[ -z $best ]] || ((ms < best)) && best=$ms
         done
         log "  $1 $size: fastest ${best:-?} ms"
-        [[ -n $best ]] && ((best >= 60)) && { echo "$size"; return; }
+        [[ -n $best ]] || continue
+        last_valid=$size
+        ((best >= 60)) && { echo "$size"; return; }
     done
-    echo "$size"   # largest of the ladder
+    if [[ -z $last_valid ]]; then
+        log "no eligible program at any calibration size for $ALGO/$1"
+        return 2
+    fi
+    echo "$last_valid"
 }
 
 cmd_calibrate() {
@@ -629,9 +682,11 @@ cmd_calibrate() {
         [[ -n ${LADDER[$ALGO]:-} ]] || { log "== $ALGO: no ladder (no argument), kept"; continue; }
         log "== calibrate $ALGO"
         if [[ $SINGLE_LIST == all ]]; then
-            multi=$(calibrate_table all) single=-
+            multi=$(calibrate_table all) || return $?
+            single=-
         else
-            multi=$(calibrate_table multi) single=$(calibrate_table single)
+            multi=$(calibrate_table multi) || return $?
+            single=$(calibrate_table single) || return $?
         fi
         multi=${multi//|/ } single=${single//|/ }
         log "   -> multi: $multi, single: $single"
@@ -644,7 +699,8 @@ cmd_calibrate() {
 case ${1:-} in
     list)  list_algos ;;
     build) shift; (($#)) || set -- $(list_algos); cmd_build "$@" ;;
-    check) shift; cmd_check "$@" ;;
+    check) shift; (( $# == 1 )) || { log "usage: bench.sh check ALGO"; exit 2; }; cmd_check "$@" ;;
+    check-size) shift; (( $# == 3 )) || { log "usage: bench.sh check-size ALGO SIZE EXPECTED"; exit 2; }; cmd_check "$@" ;;
     bench) shift; cmd_bench "$@" ;;
     calibrate) shift; (($#)) || set -- $(list_algos); cmd_calibrate "$@" ;;
     *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

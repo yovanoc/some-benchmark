@@ -73,11 +73,14 @@ func readStdin() []byte {
                 line, err := reader.ReadSlice('\n')
                 if err != nil && err != io.EOF {
                     panic(err)
-                } else if err == io.EOF || len(line) == 0 {
-                    // End of input reached
+                } else if err == io.EOF {
+                    // ReadSlice returns the final unterminated line together with io.EOF.
+                    data = append(data, line...)
+                    return data
+                } else if len(line) == 0 {
                     return data
                 }
-                // Append the read data to the data slice
+                // Append the read data without its line feed.
                 data = append(data, line[:len(line)-1]...)
             }
         }
@@ -100,13 +103,18 @@ func WriteFrequencies(data []byte, size int) string {
     }
 
     sort.Slice(sortedCounts, func(i, j int) bool {
-        return sortedCounts[i].Value > sortedCounts[j].Value
+        if sortedCounts[i].Value != sortedCounts[j].Value {
+            return sortedCounts[i].Value > sortedCounts[j].Value
+        }
+        return decompress32(sortedCounts[i].Key, size) < decompress32(sortedCounts[j].Key, size)
     })
 
-    sum := float32(len(data) - size + 1)
+    sum := int64(len(data) - size + 1)
     var result string
     for _, count := range sortedCounts {
-        result += fmt.Sprintf("%v %.3f\n", decompress32(count.Key, size), 100.0*float32(count.Value)/sum)
+        // Round exact percentages to the nearest thousandth, with halfway values up.
+        rounded := (100000*int64(count.Value) + sum/2) / sum
+        result += fmt.Sprintf("%v %d.%03d\n", decompress32(count.Key, size), rounded/1000, rounded%1000)
     }
 
     return result
@@ -232,7 +240,7 @@ func calc32(data []byte, result map[uint32]*int, begin int, size int, wg *sync.W
         // Update the key with 1 byte at a time
         for i := uint(0); i < nsize; i++ {
             key <<= 2
-            key |= uint32(data[idx+i])
+            key |= uint32(data[idx+uint(size)-nsize+i])
         }
 
         // Mask out excess information
@@ -286,7 +294,7 @@ func calc64(data []byte, result map[uint64]*int, begin int, size int, wg *sync.W
         }
         for i := uint(0); i < nsize; i++ {
             key <<= 2
-            key |= uint64(data[idx+i])
+            key |= uint64(data[idx+uint(size)-nsize+i])
         }
 
         // Mask out excess information

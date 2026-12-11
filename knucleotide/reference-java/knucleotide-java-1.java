@@ -79,7 +79,8 @@ public class knucleotide {
         List<Entry<String, Integer>> freq = new ArrayList<>(frequencies.map.size());
         frequencies.map.forEach((key, cnt) -> freq.add(new SimpleEntry<>(keyToString(key,
                 frequencies.keyLength), cnt)));
-        freq.sort(Map.Entry.comparingByValue(Comparator.reverseOrder()));
+        freq.sort(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder())
+                .thenComparing(Map.Entry.comparingByKey()));
         StringBuilder sb = new StringBuilder();
         for (Entry<String, Integer> entry : freq) {
             sb.append(String.format(Locale.ENGLISH, "%s %.3f\n", entry.getKey(),

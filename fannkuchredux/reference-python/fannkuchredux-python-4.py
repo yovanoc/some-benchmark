@@ -22,6 +22,10 @@ def permutations(n, start, size):
     p = bytearray(range(n))
     count = bytearray(n)
 
+    if n == 1:
+        yield p[:]
+        return
+
     remainder = start
     for v in range(n - 1, 0, -1):
         count[v], remainder = divmod(remainder, factorial(v))
@@ -98,7 +102,7 @@ def fannkuch(n):
             task_size = total
             task_count = 1
 
-        assert(task_size % 2 == 0)
+        assert(task_size == 1 or task_size % 2 == 0)
 
         task_args = [(n, i * task_size, task_size) for i in range(task_count)]
 

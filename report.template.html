@@ -82,7 +82,7 @@ th .tip,.det .tip{cursor:help;border-bottom:1px dotted currentColor}
       <div class="seg" id="tbl"><span>Tableau</span><button data-v="multi" aria-pressed="true">Multi-thread</button><button data-v="single" aria-pressed="false">Mono-thread</button></div>
       <div class="seg" id="met"><span>Mesure</span><button data-v="wall" aria-pressed="true">Temps réel</button><button data-v="cpu" aria-pressed="false">Temps CPU</button><button data-v="mem" aria-pressed="false">Mémoire</button></div>
       <div class="legend"><span class="chip c1">1er</span><span class="chip c2">2e</span><span class="chip c3">3e</span><span class="chip cl">dernier</span><span>classés dans chaque ligne</span></div>
-      <div class="legend"><span class="chip na">non classé</span><span>moins de 3 langages</span></div>
+      <div class="legend"><span class="chip na">non classé</span><span>moins de 3 langages comparables</span></div>
     </div>
     <div class="pod"><h2 id="podh">Places sur le podium</h2><div id="pod"></div></div>
   </div>
@@ -113,23 +113,34 @@ try { Object.assign(state, JSON.parse(localStorage.getItem('bench-report') || '{
 // so equal values share a place and the next value takes the next place (1st, 1st, 2nd, 3rd).
 // The largest value is "last" unless it is also the smallest (every value equal); "last" takes
 // precedence over 2nd or 3rd. A language whose programs were all left out (> MAX_TIME) is last.
-// A row with fewer than MIN_LANGS languages (left out ones included) is not ranked: class 'na'.
+// A ranking requires three comparable, successfully measured languages.
 const MIN_LANGS = 3;
 function rank(row, met) {
-  const m = METRIC[met], cells = {};
+  const m = METRIC[met], cells = {}, excluded = [];
   for (const p of row.programs) {
     const v = p[met];
+    const reason = row.algo === 'zstd' && p.name === 'java'
+      ? p.note || 'Niveau 1 non pris en charge'
+      : !p.runs || p.failed || !Number.isFinite(v) ? 'Mesures manquantes ou en échec' : '';
+    if (reason) { excluded.push({p, reason}); continue; }
     if (!cells[p.lang] || v < cells[p.lang].v) cells[p.lang] = {v, p, shown: +m.fmt(v)};
   }
-  for (const s of row.slow) if (!cells[s.lang]) cells[s.lang] = {slow: true, shown: Infinity, names: []};
-  for (const s of row.slow) if (cells[s.lang].slow) cells[s.lang].names.push(s.name);
-  if (Object.keys(cells).length < MIN_LANGS) {
-    for (const c of Object.values(cells)) { c.rank = 0; c.cls = 'na'; }
+  const measured = Object.values(cells);
+  for (const {p, reason} of excluded) {
+    cells[p.lang] ??= {excluded: []};
+    cells[p.lang].excluded?.push(`${p.name} : ${reason}`);
+  }
+  for (const p of row.slow) {
+    cells[p.lang] ??= {slow: true, names: []};
+    if (cells[p.lang].slow) cells[p.lang].names.push(p.name);
+  }
+  if (measured.length < MIN_LANGS) {
+    for (const c of measured) { c.rank = 0; c.cls = 'na'; }
     return cells;
   }
-  const distinct = [...new Set(Object.values(cells).map(c => c.shown))].sort((a, b) => a - b);
+  const distinct = [...new Set(measured.map(c => c.shown))].sort((a, b) => a - b);
   const worst = distinct[distinct.length - 1];
-  for (const c of Object.values(cells)) {
+  for (const c of measured) {
     c.rank = distinct.indexOf(c.shown) + 1;
     c.cls = c.rank === 1 ? 'c1' : c.shown === worst ? 'cl' : c.rank === 2 ? 'c2' : c.rank === 3 ? 'c3' : '';
   }
@@ -188,7 +199,7 @@ function render() {
   const tally = Object.fromEntries(langs.map(([l]) => [l, {c1: 0, c2: 0, c3: 0}]));
   ranked.forEach(c => langs.forEach(([l]) => { const x = c[l]; if (x && tally[l][x.cls] !== undefined) tally[l][x.cls]++; }));
   const wins = langs.map(([l, n]) => [n, tally[l].c1]).sort((a, b) => b[1] - a[1]);
-  const rankedRows = ranked.filter(c => !Object.values(c).some(x => x.cls === 'na')).length;
+  const rankedRows = ranked.filter(c => Object.values(c).some(x => x.rank > 0)).length;
   const counted = rankedRows === rows.length ? `${rows.length} benchmarks ${state.tbl === 'multi' ? 'multi-thread' : 'mono-thread'}` : `${rankedRows} benchmarks ${state.tbl === 'multi' ? 'multi-thread' : 'mono-thread'} classés`;
   const label = state.tbl === 'multi' ? 'multi-thread' : 'mono-thread';
   document.getElementById('title').textContent = rankedRows
@@ -207,6 +218,7 @@ function render() {
     const tds = langs.map(([l]) => {
       const x = c[l];
       if (!x) return '<td><span class="dash">—</span></td>';
+      if (x.excluded) return `<td title="${esc(x.excluded.join(' · '))}">Écarté</td>`;
       if (x.slow) return `<td title="${esc(x.names.join(', '))} : écarté (échec ou plus de ${D.maxTime} s)"><span class="chip ${x.cls}">&gt; ${D.maxTime} s</span></td>`;
       const p = x.p, tip = `${p.name} · ${p.wall.toFixed(3)} s réel · ${p.cpu.toFixed(3)} s CPU · ${p.mem.toFixed(1)} Mio` + (p.failed ? ` · ${p.failed}/${p.runs} exécutions en échec` : '') + (p.note ? `\n† ${p.note}` : '');
       return `<td title="${esc(tip)}"><span class="${x.cls ? 'chip ' + x.cls : 'plain'}">${m.fmt(x.v)}${p.failed ? ' *' : ''}${p.note ? ' †' : ''}</span></td>`;
@@ -219,7 +231,7 @@ function render() {
         ps.map(p => `<tr><td>${progName(p)}${p.note ? ` <span class="tip" title="${esc(p.note)}">†</span>` : ''}</td><td>${p.wall.toFixed(3)} s</td><td>${p.cpu.toFixed(3)} s</td><td>${p.mem.toFixed(1)} Mio</td><td>${p.runs - p.failed}/${p.runs}</td><td>${srcLink(p)}</td></tr>`).join('')
       }${r.slow.map(s => `<tr><td>${esc(s.name)}</td><td colspan="5">écarté : échec ou plus de ${D.maxTime} s</td></tr>`).join('')}</tbody></table></td></tr>`;
     }
-    return `<tr class="row" tabindex="0" data-k="${esc(key)}" aria-expanded="${open}"><td><b>${esc(r.algo)}</b><small>${esc(r.size)}${Object.values(c).some(x => x.cls === 'na') ? ' · non classé' : ''}</small></td>${tds}</tr>${det}`;
+    return `<tr class="row" tabindex="0" data-k="${esc(key)}" aria-expanded="${open}"><td><b>${esc(r.algo)}</b><small>${esc(r.size)}${r.stdoutSha256 ? ' · sortie vérifiée' : ''}${Object.values(c).some(x => x.rank > 0) ? '' : ' · non classé'}</small></td>${tds}</tr>${det}`;
   }).join('');
   document.getElementById('t').innerHTML = head + '<tbody>' + body + '</tbody>';
   for (const g of ['tbl', 'met']) for (const b of document.querySelectorAll(`#${g} button`)) b.setAttribute('aria-pressed', b.dataset.v === state[g]);
@@ -227,11 +239,14 @@ function render() {
 }
 
 function facts() {
-const runs = Math.max(0, ...Object.values(D.tables).flat().flatMap(r => r.programs.map(p => p.runs)));
-const cpu = D.cpu ? `BENCH_CPU=${D.cpu} (threads épinglés sur ${D.cpu} cœurs physiques)` : 'tous les cœurs';
+const counts = Object.values(D.tables).flat().flatMap(r => r.programs.map(p => p.runs));
+const minRuns = Math.min(...counts), maxRuns = Math.max(...counts);
+const samples = counts.length === 0 ? 'aucune exécution enregistrée' : minRuns === maxRuns
+  ? `${minRuns} exécution(s) par programme` : `${minRuns} à ${maxRuns} exécutions selon le programme`;
+const cpu = D.cpu ? `BENCH_CPU=${D.cpu} (budget demandé)` : 'budget CPU non renseigné';
 document.getElementById('ver').classList.toggle('past', !!sel.tag);
 document.getElementById('old').textContent = sel.tag ? `Vous regardez le rapport du tag ${sel.tag}` + (sel.tagDate ? ` (${sel.tagDate})` : '') + ', pas les derniers résultats.' : '';
-document.getElementById('facts').textContent = `${D.model}, ${cpu}. Mesuré le ${D.date} avec hyperfine : médiane de ${runs} exécutions après un échauffement, sortie vers /dev/null.`;
+document.getElementById('facts').textContent = `${D.model}, ${cpu}. Dernier fichier de résultats : ${D.date}. Hyperfine : ${samples}. Les cellules affichent des médianes.`;
 }
 const pick = document.getElementById('pick');
 // One pill: the version alone, or, when git tags were embedded, a select of the versions styled as the pill.

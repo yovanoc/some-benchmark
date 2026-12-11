@@ -1,0 +1,18 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const html = fs.readFileSync(`${__dirname}/../report.template.html`, 'utf8');
+const rank = vm.runInNewContext(html.slice(html.indexOf('const MIN_LANGS'), html.indexOf('// Tooltip of a language')) + '\nrank', {METRIC:{wall:{fmt:x=>x.toFixed(3)}}});
+const run = (lang, wall, runs=5, failed=0) => ({lang, name:lang, wall, runs, failed});
+const row = {algo:'zstd', programs:[run('java',1),run('go',1,5,1),run('go',4),run('rust',2),run('c',3),run('zig',0,0)], slow:[]};
+let cells = rank(row,'wall');
+assert.equal(cells.rust.rank,1);
+assert.equal(cells.c.rank,2);
+assert.equal(cells.go.v,4);
+assert.equal(cells.go.excluded,undefined);
+assert.ok(cells.java.excluded[0].includes('Niveau 1 non pris en charge'));
+assert.ok(cells.zig.excluded[0].includes('Mesures manquantes'));
+cells = rank({...row,programs:row.programs.filter(p=>p.lang!=='go'),slow:[{lang:'go',name:'go'}]},'wall');
+assert.equal(cells.rust.rank,0);
+assert.equal(cells.c.cls,'na');
+assert.ok(cells.go.slow);

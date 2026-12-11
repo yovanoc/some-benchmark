@@ -68,7 +68,7 @@ func fannkuch(idxMin int, ch chan bool) {
         }
     }
 
-    maxFlips := 1
+    maxFlips := 0
     checkSum := 0
 
     for idx, sign := idxMin, true; ; sign = !sign {

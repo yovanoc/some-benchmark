@@ -105,4 +105,7 @@ func main() {
 
         eliminate_digit(d)
     }
+    if sb.Len() != 0 {
+        fmt.Fprintf(w, "%-10s\t:%d\n", sb.String(), n)
+    }
 }

@@ -45,6 +45,14 @@ public class fasta {
         if (args.length > 0) {
             n = Integer.parseInt(args[0]);
         }
+        if (n < LINE_COUNT * LINE_LENGTH * BUFFERS_IN_PLAY / 2) {
+            try (OutputStream writer = System.out) {
+                writeSmall(writer, n);
+            } catch (IOException ex) {
+                ex.printStackTrace();
+            }
+            return;
+        }
         for (int i = 0; i < WORKERS.length; i++) {
             WORKERS[i] = new NucleotideSelector();
             WORKERS[i].setDaemon(true);
@@ -81,6 +89,25 @@ public class fasta {
             ex.printStackTrace();
         }
      }
+
+    private static void writeSmall(OutputStream writer, int n) throws IOException {
+        writer.write(">ONE Homo sapiens alu\n".getBytes());
+        AluBuffer alu = new AluBuffer(LINE_LENGTH, n * 2, 0);
+        alu.selectNucleotides();
+        writer.write(alu.nucleotides);
+
+        writer.write(">TWO IUB ambiguity codes\n".getBytes());
+        IubBuffer iub = new IubBuffer(LINE_LENGTH, n * 3);
+        iub.fillRandoms();
+        iub.selectNucleotides();
+        writer.write(iub.nucleotides);
+
+        writer.write(">THREE Homo sapiens frequency\n".getBytes());
+        SapienBuffer sapien = new SapienBuffer(LINE_LENGTH, n * 5);
+        sapien.fillRandoms();
+        sapien.selectNucleotides();
+        writer.write(sapien.nucleotides);
+    }
 
     private static void lineFillALU(AbstractBuffer buffer) {
         WORKERS[OUT.incrementAndGet() % WORKERS.length].put(buffer);

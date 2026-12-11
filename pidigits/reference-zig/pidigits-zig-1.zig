@@ -20,6 +20,7 @@ const global_allocator = std.heap.c_allocator;
 fn originalMain() !void {
     const stdout = compatStdout();
     const n = try get_n();
+    if (n == 0) return;
 
     const one = (try bigint.Managed.initSet(global_allocator, 1));
     const two = (try bigint.Managed.initSet(global_allocator, 2));

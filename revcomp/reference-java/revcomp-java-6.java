@@ -8,6 +8,7 @@
  */
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
@@ -52,34 +53,55 @@ public final class revcomp {
             int begin = this.begin;
             int end = this.end;
 
-            while (true) {
+            while (begin < end) {
+                if (buf[begin] == '\n') {
+                    ++begin;
+                    continue;
+                }
+                if (buf[end] == '\n') {
+                    --end;
+                    continue;
+                }
                 byte bb = buf[begin];
-                if (bb == '\n')
-                    bb = buf[++begin];
-                byte be = buf[end];
-                if (be == '\n')
-                    be = buf[--end];
-                if (begin > end)
-                    break;
-                buf[begin++] = be;
+                buf[begin++] = buf[end];
                 buf[end--] = bb;
             }
         }
     }
 
+    private static byte[] readInput() throws IOException {
+        int estimate = System.in.available();
+        if (estimate == 0)
+            return System.in.readAllBytes();
+
+        // Keep the single allocation for regular-file input, but do not assume the estimate is EOF.
+        byte[] buf = new byte[estimate];
+        int size = System.in.readNBytes(buf, 0, estimate);
+        if (size < estimate)
+            return Arrays.copyOf(buf, size);
+        int next = System.in.read();
+        if (next == -1)
+            return buf;
+
+        byte[] rest = System.in.readAllBytes();
+        byte[] all = Arrays.copyOf(buf, Math.addExact(Math.addExact(estimate, 1), rest.length));
+        all[estimate] = (byte) next;
+        System.arraycopy(rest, 0, all, estimate + 1, rest.length);
+        return all;
+    }
+
     public static void main(String[] args) throws IOException, InterruptedException {
-        final byte[] buf = new byte[System.in.available()];
-        System.in.read(buf);
+        final byte[] buf = readInput();
         List<Reverse> tasks = new LinkedList<Reverse>();
 
         for (int i = 0; i < buf.length; ) {
-            while (buf[i++] != '\n') ;
+            while (i < buf.length && buf[i++] != '\n') ;
             int data = i;
-            byte b;
-            while (i < buf.length && (b = buf[i++]) != '>') {
-                buf[i-1] = map[b];
+            while (i < buf.length && buf[i] != '>') {
+                buf[i] = map[buf[i]];
+                ++i;
             }
-            Reverse task = new Reverse(buf, data, i - 2);
+            Reverse task = new Reverse(buf, data, i - 1);
             fjPool.execute(task);
             tasks.add(task);
         }

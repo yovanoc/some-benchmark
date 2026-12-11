@@ -73,24 +73,25 @@ fn match_key(k: u8) -> char {
 fn print_stat(h: Map<u8>, seq_len: usize) {
     let total = h.values().sum::<u32>();
 
+    let lexical_key = |k| (match_key(k >> 2), match_key(0b11 & k));
     h.into_iter()
         .sorted_by(|&(ref a, x), &(ref b, y)| {
             let ord1 = Ord::cmp(&y, &x);
             if ord1 == Ordering::Equal {
-                Ord::cmp(&b, &a)
+                lexical_key(*a).cmp(&lexical_key(*b))
             } else {
                 ord1
             }
         })
         .for_each(|(k, v)| {
             if seq_len == 1 {
-                println!("{} {:.3}", match_key(k), (100 * v) as f32 / total as f32);
+                println!("{} {:.3}", match_key(k), f64::from(v) * 100.0 / f64::from(total));
             } else {
                 println!(
                     "{}{} {:.3}",
                     match_key(k >> 2),
                     match_key(0b11 & k),
-                    (100 * v) as f32 / total as f32
+                    f64::from(v) * 100.0 / f64::from(total)
                 );
             };
         });
@@ -146,7 +147,11 @@ fn get_seq<R: std::io::BufRead>(mut r: R, key: &[u8]) -> Vec<u8> {
     loop {
         line.clear();
         match r.read_until(b'\n', &mut line) {
-            Ok(b) if b > 0 => res.extend(line[..line.len()-1].iter().map(|&x| 0b11 & x >> 1)),
+            Ok(b) if b > 0 && !line.starts_with(b">") => {
+                let content = line.strip_suffix(b"\n").unwrap_or(&line);
+                let content = content.strip_suffix(b"\r").unwrap_or(content);
+                res.extend(content.iter().map(|&x| 0b11 & x >> 1));
+            }
             _ => break,
         }
     }

@@ -83,7 +83,7 @@ make check ALGO=fasta
 ```
 
 Lance chaque programme avec `args.txt` (et `input.txt` sur l'entrée standard s'il existe) et
-compare sa sortie à `expected.txt` (ou `expected.bin`), en ignorant les fins de ligne Windows.
+compare sa sortie à `expected.txt` (ou `expected.bin`) octet par octet. Une sélection vide (`LANGS`/`FILTER`) est une erreur. Pour vérifier une taille de mesure, lancer `./bench.sh check-size ALGO SIZE EXPECTED` avec un oracle indépendant, les mêmes filtres et le même budget CPU. Pour imposer ce contrôle avant Hyperfine, définir `BENCH_EXPECTED` et sélectionner un seul tableau et sa taille. Sans cette variable, un chrono ne prouve pas la conformité.
 
 ## Mesurer
 
@@ -98,8 +98,8 @@ make bench ALGO=fasta HYPERFINE_OPTS='--runs 20'
 
 Chaque algorithme est mesuré en **deux tableaux** :
 
-- **multi** : tous les programmes multi-thread, à une taille où le plus rapide dure au moins
-  50 ms environ ;
+- **multi** : les programmes multi-thread, à une taille calibrée pour atteindre si possible
+  environ 60 ms pour le plus rapide ;
 - **single** : seulement les versions réellement mono-thread, à une taille plus petite pour
   qu'elles restent sous 5 s.
 
@@ -110,7 +110,24 @@ concurrence), `none` aucun argument. Un label qui finit par `-single` est toujou
 
 Avant les mesures, chaque programme est lancé une fois : ceux qui échouent ou dépassent
 `MAX_TIME` (5 s par défaut) sont écartés du tableau et listés comme « left out ». Ensuite,
-hyperfine fait une exécution d'échauffement puis les mesures, sortie vers `/dev/null`.
+hyperfine fait une exécution d'échauffement puis les mesures, sortie vers `/dev/null`. Une sélection vide ou sans essai admissible renvoie le code 2. Un contrôle de sortie ou un export Hyperfine en échec ne remplace pas les fichiers archivés du tableau.
+Ce protocole mesure de **nouveaux processus de bout en bout**, démarrage et sortie inclus,
+avec un essai préalable qui peut déjà réchauffer les caches système. Un échauffement de
+Hyperfine ne conserve ni le JIT ni les données en mémoire d'un processus qui vient de
+s'arrêter. Même `--warmup 0` ne rend pas les caches système froids. Un vrai essai à froid
+(caches et état initial explicitement contrôlés) ou un débit en régime établi (plusieurs
+opérations dans un même processus, après stabilisation) constituent des mesures séparées ;
+ne pas les fusionner avec ces résultats.
+
+Les tailles `multi` et `single` sélectionnent aussi des familles de variantes différentes :
+ce n'est pas une courbe de montée en charge. Pour tester l'effet de la taille, remesurer les
+**mêmes variantes** à plusieurs tailles, avec la même affinité et les mêmes entrées à taille
+égale, un oracle par taille et des fichiers de résultats distincts. Pour les comparaisons
+rapprochées, répéter des blocs en alternant l'ordre, conserver les échantillons bruts et
+indiquer affinité, versions, options, état de départ et exclusions. Le temps CPU n'est pas
+le temps écoulé ; le RSS rapporté ne doit pas être interprété comme le pic agrégé d'un arbre
+de processus.
+
 Les résultats vont dans `ALGO/bin/results-multi-cpu8.{md,json}` et
 `results-single-cpu8.{md,json}` (`results-cpu8.*` pour un tableau unique).
 
@@ -128,9 +145,11 @@ Variables utiles :
 
 ### Nombre de threads : `BENCH_CPU`
 
-Par défaut, `BENCH_CPU=8` : chaque programme multi-thread utilise 8 threads, et tous les
-programmes sont épinglés sur 8 cœurs physiques (un CPU logique par cœur, le cœur 0 laissé au
-système quand c'est possible). Les programmes lisent `BENCH_CPU` à la place de leur nombre de
+Par défaut, `make bench` demande un budget de 8 CPU ; cela ne prouve pas que huit workers
+travaillent. Sous Linux, avec épinglage actif et `taskset` disponible, la sélection reste dans
+le masque d’affinité autorisé du processus. Elle préfère un CPU logique par cœur puis utilise
+les frères SMT si nécessaire. Si le budget ne tient pas dans le masque, le lanceur s’arrête
+avant la mesure (code 2). Les programmes lisent `BENCH_CPU` à la place du nombre de
 processeurs, et les runtimes reçoivent la même valeur (`OMP_NUM_THREADS`, `RAYON_NUM_THREADS`,
 `GOMAXPROCS`, `TOKIO_WORKER_THREADS`, `DOTNET_PROCESSOR_COUNT`, `-XX:ActiveProcessorCount`).
 
@@ -143,11 +162,10 @@ make bench ALGO=fasta BENCH_PIN=0    # 8 threads, sans épinglage
 ### Piles des threads virtuels Tenor : `TENOR_VT_STACK_RESERVE`
 
 `bench.sh` lance les programmes avec `TENOR_VT_STACK_RESERVE=512K` (le minimum accepté par le
-runtime, au lieu de 1M par défaut). Le runtime rend résidente une grande partie de la pile de
-chaque thread virtuel, même s'il ne fait que dormir : la mémoire de threadring et de
-virtualthreads est proportionnelle à cette réserve (deux fois moins à 512K, sans perte de
-vitesse). C'est un réglage du runtime, comme `GOMAXPROCS` pour Go ; pour mesurer avec le défaut
-du runtime :
+runtime, au lieu de 1M par défaut). C'est une réserve de pile, pas une mesure de la mémoire
+résidente. Son effet sur le RSS et le temps dépend de la plateforme et de la charge ; comparer
+les deux réglages séparément avant d'en tirer une conclusion. C'est un réglage du runtime,
+comme `GOMAXPROCS` pour Go ; pour mesurer avec le défaut du runtime :
 
 ```sh
 make bench ALGO=threadring TENOR_VT_STACK_RESERVE=1M
@@ -162,10 +180,11 @@ make calibrate ALGO=fasta   # un seul
 
 Pour chaque tableau (multi et single) de chaque algorithme, essaie des tailles croissantes et
 retient la plus petite où le programme le plus rapide dure au moins 60 ms ; un programme qui
-dépasse 5 s n'est plus essayé aux tailles suivantes. Met ensuite à jour `bench-sizes.txt` (la
-colonne des labels mono-thread est conservée). La calibration utilise toujours tous les
-processeurs, quel que soit `BENCH_CPU`. À refaire sur une autre machine, ou après
-avoir ajouté un programme beaucoup plus rapide.
+échoue ou dépasse 5 s n'est plus essayé aux tailles suivantes. Sans taille atteignant le seuil,
+retient la dernière taille ayant au moins un essai réussi. Si un tableau non vide n'en a aucun,
+la calibration échoue sans changer la ligne de cet algorithme dans `bench-sizes.txt`. La
+calibration utilise toujours tous les processeurs, quel que soit `BENCH_CPU`. À refaire sur une
+autre machine, ou après avoir ajouté un programme beaucoup plus rapide.
 
 ## Rapport
 

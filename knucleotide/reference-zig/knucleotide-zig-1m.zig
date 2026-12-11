@@ -116,9 +116,14 @@ const CountCode = struct {
     count: u32,
     code: Code,
 
+    fn lexicalKey(code: Code) u64 {
+        // The counting encoding is A,C,T,G; swap the last two digits for sorting.
+        return code.data ^ ((code.data >> 1) & 0x5555_5555_5555_5555);
+    }
+
     pub fn dsc(_: void, a: CountCode, b: CountCode) bool {
         const order = std.math.order(a.count, b.count);
-        return order == .gt or (order == .eq and b.code.data > a.code.data);
+        return order == .gt or (order == .eq and lexicalKey(a.code) < lexicalKey(b.code));
     }
 };
 
@@ -146,9 +151,10 @@ fn printMap(frame: usize, maps: []const Map) !void {
     std.mem.sort(CountCode, cc_items[0..cc_len], {}, CountCode.dsc);
 
     for (cc_items[0..cc_len]) |c| {
-        try compatStdout().print("{!s} {d:.3}\n", .{
-            c.code.toString(frame),
-            @as(f32, @floatFromInt(c.count)) / @as(f32, @floatFromInt(total)) * 100.0,
+        // Round the exact percentage to three decimals without a float conversion.
+        const rounded = (@as(u64, c.count) * 100_000 + total / 2) / total;
+        try compatStdout().print("{!s} {d}.{d:0>3}\n", .{
+            c.code.toString(frame), rounded / 1000, rounded % 1000,
         });
     }
     try compatStdout().print("\n", .{});

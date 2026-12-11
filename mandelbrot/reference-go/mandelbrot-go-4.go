@@ -133,7 +133,8 @@ func main() {
     initial_i = make([]float64, size)
     inv := 2.0 / float64(size)
     for xy := 0; xy < size; xy++ {
-        i := inv * float64(xy)
+        // Round the scaled coordinate before applying either axis offset.
+        i := float64(inv * float64(xy))
         initial_r[xy] = i - 1.5
         initial_i[xy] = i - 1.0
     }

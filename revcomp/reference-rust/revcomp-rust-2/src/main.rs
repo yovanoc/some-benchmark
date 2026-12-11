@@ -73,6 +73,10 @@ fn get_sequences(table: &[u8; 256]) -> Result<Vec<Vec<u8>>> {
     let end = buf.len();
     drop(input);
 
+    if buf.is_empty() {
+        return Ok(Vec::new());
+    }
+
     if buf[end - 1] == b'>' {
         // Found the start of a new sequence. Process this one
         // and start reading the next one in parallel.
@@ -90,8 +94,8 @@ fn get_sequences(table: &[u8; 256]) -> Result<Vec<Vec<u8>>> {
 
 /// Compute the reverse complement of one sequence.
 fn reverse_complement(seq: &mut [u8], table: &[u8; 256]) {
-    let len = seq.len() - 1;
-    let seq = &mut seq[..len]; // Drop the last newline
+    let len = if seq.last() == Some(&b'\n') { seq.len() - 1 } else { seq.len() };
+    let seq = &mut seq[..len]; // Drop the last newline, when present
     let trailing_len = len % LINE_LEN;
     let (left, right) = seq.split_at_mut(len / 2);
     reverse_complement_left_right(left, right, trailing_len, table);

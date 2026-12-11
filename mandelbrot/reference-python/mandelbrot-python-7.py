@@ -5,8 +5,8 @@
 
 from contextlib import closing
 from itertools import islice
-from os import cpu_count
 from sys import argv, stdout
+
 
 def _bench_cpu(default=None):
     """BENCH_CPU (benchmark harness) when it holds a positive number, else the default."""
@@ -25,16 +25,16 @@ def pixels(y, n, abs):
     x = 0
     while True:
         pixel = 0
-        c = x * c1 + c0
-        for pixel_bit in pixel_bits:
+        for offset, pixel_bit in enumerate(pixel_bits):
+            c = (x + offset) * c1 + c0
             z = c
             for _ in range7:
                 for _ in range7:
                     z = z * z + c
-                if abs(z) >= 2.: break
+                if abs(z) >= 2.:
+                    break
             else:
                 pixel += pixel_bit
-            c += c1
         yield pixel
         x += 8
 
@@ -42,7 +42,8 @@ def compute_row(p):
     y, n = p
 
     result = bytearray(islice(pixels(y, n, abs), (n + 7) // 8))
-    result[-1] &= 0xff << (8 - n % 8)
+    if n % 8:
+        result[-1] &= 0xff << (8 - n % 8)
     return y, result
 
 def ordered_rows(rows, n):
@@ -75,7 +76,7 @@ def mandelbrot(n):
     write = stdout.buffer.write
 
     with closing(compute_rows(n, compute_row)) as rows:
-        write("P4\n{0} {0}\n".format(n).encode())
+        write(f"P4\n{n} {n}\n".encode())
         for row in rows:
             write(row[1])
 

@@ -154,12 +154,14 @@ fn main() {
     if let Some(n) = bench_cpu() {
         let _ = ::rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
     }
-    let size = env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(200);
-    let size = size / VLEN * VLEN;
+    let size: usize = env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(200);
+    assert!(size > 0, "image size must be positive");
+    let row_bytes = size.div_ceil(VLEN);
+    let tail_bits = size % VLEN;
 
     let inv = 2. / size as f64;
 
-    let xloc = (0..size / VLEN).map(|i| {
+    let xloc = (0..row_bytes).map(|i| {
         F64x8([
             (i * VLEN + 7) as f64,
             (i * VLEN + 6) as f64,
@@ -172,17 +174,20 @@ fn main() {
         ]) * inv - 1.5
     }).collect::<Vec<_>>();
 
-    let mut rows = vec![0; size * size / VLEN];
-    rows.par_chunks_mut(size / VLEN).enumerate().for_each(|(y, out)| {
-        assert_eq!(xloc.len(), size / VLEN);
-        assert_eq!(out.len(), size / VLEN);
+    let mut rows = vec![0; size * row_bytes];
+    rows.par_chunks_mut(row_bytes).enumerate().for_each(|(y, out)| {
+        assert_eq!(xloc.len(), row_bytes);
+        assert_eq!(out.len(), row_bytes);
 
         let ci = y as f64 * inv - 1.;
         let mut last_char = 0;
 
-        for x in 0..size / VLEN {
+        for x in 0..row_bytes {
             last_char = mand8(xloc[x], ci, last_char);
             out[x] = last_char;
+        }
+        if tail_bits != 0 {
+            out[row_bytes - 1] &= 0xff << (VLEN - tail_bits);
         }
     });
 

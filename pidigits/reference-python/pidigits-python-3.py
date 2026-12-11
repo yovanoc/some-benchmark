@@ -88,5 +88,8 @@ def main():
             print("\t:%d" % (i))
         eliminate_Digit(d)
 
+    if i % 10:
+        print(" " * (10 - i % 10) + f"\t:{i}")
+
 
 main()
