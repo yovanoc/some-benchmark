@@ -20,6 +20,8 @@ use std::thread;
 
 const LINE_LENGTH: usize = 60;
 const IM: u32 = 139968;
+const STATE_BUCKET: u32 = 512;
+const STATE_BUCKETS: usize = IM.div_ceil(STATE_BUCKET) as usize;
 const LINES: usize = 1024;
 const BLKLEN: usize = LINE_LENGTH * LINES;
 
@@ -98,7 +100,22 @@ impl MyStdOut {
     }
 }
 
-fn make_random(data: &[(u8, f32)]) -> (Box<[u32]>, Box<[u8]>) {
+#[derive(Clone)]
+struct Distribution {
+    thresholds: Box<[u32]>,
+    symbols: Box<[u8]>,
+    first: [usize; STATE_BUCKETS],
+}
+
+impl Distribution {
+    fn select(&self, state: u32) -> Option<u8> {
+        let first = self.first[(state / STATE_BUCKET) as usize];
+        self.thresholds[first..].iter().zip(&self.symbols[first..])
+            .find_map(|(&limit, &symbol)| (limit >= state).then_some(symbol))
+    }
+}
+
+fn make_random(data: &[(u8, f32)]) -> Distribution {
     let mut acc = 0.;
     let mut buf_p = Vec::with_capacity(data.len());
     let mut buf_ch = Vec::with_capacity(data.len());
@@ -109,7 +126,15 @@ fn make_random(data: &[(u8, f32)]) -> (Box<[u32]>, Box<[u8]>) {
         buf_ch.push(ch);
     }
 
-    (buf_p.into(), buf_ch.into())
+    // Thresholds before this index are below the entire bucket.
+    let first = std::array::from_fn(|i| {
+        buf_p.partition_point(|&limit| limit < i as u32 * STATE_BUCKET)
+    });
+    Distribution {
+        thresholds: buf_p.into(),
+        symbols: buf_ch.into(),
+        first,
+    }
 }
 
 fn make_fasta_single<I: Iterator<Item = u8>>(
@@ -136,7 +161,7 @@ fn do_fasta(
     thread_num: u16,
     rng: Arc<Mutex<MyRandom>>,
     wr: Arc<Mutex<MyStdOut>>,
-    data: (Box<[u32]>, Box<[u8]>),
+    data: Distribution,
 ) {
     let mut rng_buf = [0u32; BLKLEN];
     let mut out_buf = [0u8; BLKLEN + LINES];
@@ -158,12 +183,8 @@ fn do_fasta(
                 out_buf[i + line_count] = b'\n';
                 line_count += 1;
             }
-            let rn = rng_buf[i];
-            for j in data.0.iter().zip(data.1.iter()) {
-                if *j.0 >= rn {
-                    out_buf[i + line_count] = *j.1;
-                    break;
-                }
+            if let Some(symbol) = data.select(rng_buf[i]) {
+                out_buf[i + line_count] = symbol;
             }
         }
         out_buf[count + line_count] = b'\n';
@@ -179,7 +200,7 @@ fn do_fasta(
 fn make_fasta(
     header: impl AsRef<[u8]>,
     rng: Arc<Mutex<MyRandom>>,
-    data: (Box<[u32]>, Box<[u8]>),
+    data: Distribution,
     num_threads: u16,
 ) -> io::Result<()> {
     let stdout = Arc::new(Mutex::new(MyStdOut::new(num_threads)));

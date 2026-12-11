@@ -29,8 +29,14 @@ async fn main() {
                     }
                     return;
                 }
-                if tx.send(token - 1).await.is_err() {
-                    return;
+                match tx.try_send(token - 1) {
+                    Ok(()) => {},
+                    Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Err(mpsc::error::TrySendError::Full(token)) => {
+                        if tx.send(token).await.is_err() {
+                            return;
+                        }
+                    }
                 }
             }
         });

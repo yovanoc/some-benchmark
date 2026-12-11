@@ -28,6 +28,14 @@ fn text(s: String) -> Value<'static> {
     Value::String(Cow::Owned(s))
 }
 
+fn numbered(prefix: &str, value: u64, digits: usize) -> Value<'static> {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(prefix.len() + digits);
+    s.push_str(prefix);
+    write!(s, "{}", value).unwrap();
+    text(s)
+}
+
 impl Gen {
     fn next(&mut self) -> u64 {
         self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -40,7 +48,7 @@ impl Gen {
         r.insert(Cow::Borrowed("active"), Value::Static(StaticNode::Bool(self.next() % 2 == 0)));
         r.insert(Cow::Borrowed("big"), int((self.next() % 1000000007) as i64 * 1000));
         r.insert(Cow::Borrowed("id"), int(i as i64));
-        r.insert(Cow::Borrowed("name"), text(format!("user-{}", self.next() % 1000000)));
+        r.insert(Cow::Borrowed("name"), numbered("user-", self.next() % 1000000, 6));
         let mut depth = obj(1);
         depth.insert(Cow::Borrowed("value"), int((i % 1000) as i64));
         let mut nested = obj(1);
@@ -56,7 +64,7 @@ impl Gen {
         let count = self.next() % 4;
         let mut tags = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            tags.push(text(format!("t{}", self.next() % 50)));
+            tags.push(numbered("t", self.next() % 50, 2));
         }
         r.insert(Cow::Borrowed("tags"), Value::Array(Box::new(tags)));
         Value::from(r)

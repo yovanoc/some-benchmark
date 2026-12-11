@@ -132,6 +132,21 @@ fn freq<
     h
 }
 
+// The short k-mers have at most 4096 possible keys.
+fn freq_dense<T: FromPrimitive + std::hash::Hash + Eq>(s_vec: &[u8], len: usize) -> Map<T> {
+    let mut counts = vec![0u32; 1 << (2 * len)];
+    let mask = counts.len() - 1;
+    let mut a = 0;
+    for (i, &x) in s_vec.iter().enumerate() {
+        a = (a << 2 | usize::from(x)) & mask;
+        if i >= len - 1 {
+            counts[a] += 1;
+        }
+    }
+    counts.into_iter().enumerate().filter(|&(_, v)| v != 0)
+        .map(|(i, v)| (T::from_usize(i).unwrap(), v)).collect()
+}
+
 fn get_seq<R: std::io::BufRead>(mut r: R, key: &[u8]) -> Vec<u8> {
     let mut res = Vec::with_capacity(65536);
     let mut line = Vec::with_capacity(64);
@@ -177,11 +192,11 @@ pub fn calc<R: std::io::BufRead>(r: R) {
     let s7 = arc_vec.clone();
     let f7 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s1, 18))));
     let f6 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s2, 12))));
-    let f5 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s3, 6))));
-    let f4 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s4, 4))));
-    let f3 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s5, 3))));
-    let f2 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s6, 2))));
-    let f1 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq(&s7, 1))));
+    let f5 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq_dense(&s3, 6))));
+    let f4 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq_dense(&s4, 4))));
+    let f3 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq_dense(&s5, 3))));
+    let f2 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq_dense(&s6, 2))));
+    let f1 = pool.spawn_handle(lazy(move || Ok::<_, ()>(freq_dense(&s7, 1))));
     print_stat(f1.wait().unwrap(), 1);
     print_stat(f2.wait().unwrap(), 2);
     print::<u8>(f3.wait().unwrap(), "GGT");
@@ -201,4 +216,35 @@ fn bench_cpu() -> Option<usize> {
 fn main() {
     let stdin = std::io::stdin();
     calc(stdin.lock());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_short_freqs(input: &[u8]) {
+        for k in 1..=4 {
+            assert_eq!(freq_dense::<u8>(input, k), freq::<u8>(input, k));
+        }
+        assert_eq!(freq_dense::<u16>(input, 6), freq::<u16>(input, 6));
+    }
+
+    #[test]
+    fn dense_tables_match_every_short_window_count() {
+        let mut input = [0; 6];
+        for key in 0..4096 {
+            for i in 0..6 {
+                input[i] = ((key >> (2 * i)) & 3) as u8;
+            }
+            for len in 0..=input.len() {
+                check_short_freqs(&input[..len]);
+            }
+        }
+        let mut state = 0u32;
+        let input: Vec<u8> = (0..100_000).map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 30) as u8
+        }).collect();
+        check_short_freqs(&input);
+    }
 }
