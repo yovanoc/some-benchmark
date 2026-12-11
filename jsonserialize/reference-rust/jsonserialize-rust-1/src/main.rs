@@ -14,7 +14,7 @@ impl Gen {
     }
 
     fn record(&mut self, i: u64) -> Value {
-        let mut r = Map::new();
+        let mut r = Map::with_capacity(8);
         r.insert("active".into(), Value::Bool(self.next() % 2 == 0));
         r.insert("big".into(), Value::from((self.next() % 1000000007) as i64 * 1000));
         r.insert("id".into(), Value::from(i as i64));

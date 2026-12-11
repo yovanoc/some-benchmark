@@ -1,0 +1,16 @@
+[package]
+name = "binarytrees-rust-5-single"
+version = "0.1.0"
+# The site compiles with plain rustc (no --edition flag), i.e. edition 2015.
+edition = "2015"
+publish = false
+# Resolve transitive dependencies to versions compatible with the site's rustc 1.84.
+rust-version = "1.84"
+resolver = "3"
+
+[dependencies]
+bumpalo = "=3.16.0"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
