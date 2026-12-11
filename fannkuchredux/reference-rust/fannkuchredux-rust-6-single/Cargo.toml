@@ -1,0 +1,11 @@
+[package]
+name = "fannkuchredux-rust-6-single"
+version = "0.1.0"
+edition = "2015"
+publish = false
+rust-version = "1.84"
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
