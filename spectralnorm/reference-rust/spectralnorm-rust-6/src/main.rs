@@ -31,12 +31,33 @@ mod simd {
             unsafe { _mm_storeu_pd(slice.as_mut_ptr(), self.0) }
         }
         pub fn hadd(self, rhs: F64x2) -> F64x2 {
-            F64x2(unsafe { _mm_hadd_pd(self.0, rhs.0) })
+            F64x2(unsafe {
+                _mm_add_pd(_mm_unpacklo_pd(self.0, rhs.0), _mm_unpackhi_pd(self.0, rhs.0))
+            })
         }
         pub fn sum(self) -> f64 {
             let mut s = [0f64; 2];
             self.write_to_slice_unaligned(&mut s);
             s[0] + s[1]
+        }
+    }
+
+    #[test]
+    fn horizontal_add_preserves_pair_order() {
+        let pairs = [[1.0, 10.0], [-4.25, 16.0], [-0.0, -0.0], [1e30, -1e30]];
+        for left in pairs {
+            for right in pairs {
+                let a = F64x2::new(left[1], left[0]);
+                let b = F64x2::new(right[1], right[0]);
+                let mut out = [0.0; 2];
+                a.hadd(b).write_to_slice_unaligned(&mut out);
+                assert_eq!(out.map(f64::to_bits), [left[0] + left[1], right[0] + right[1]].map(f64::to_bits));
+                if std::arch::is_x86_feature_detected!("sse3") {
+                    let mut expected = [0.0; 2];
+                    F64x2(unsafe { _mm_hadd_pd(a.0, b.0) }).write_to_slice_unaligned(&mut expected);
+                    assert_eq!(out.map(f64::to_bits), expected.map(f64::to_bits));
+                }
+            }
         }
     }
 
