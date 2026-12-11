@@ -1,0 +1,7 @@
+[package]
+name = "zstd-rust-pure"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+zstandard = "=0.1.9"
