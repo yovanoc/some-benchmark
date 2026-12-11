@@ -10,8 +10,7 @@
 
 use std::fs::File;
 use std::io::Write;
-use std::mem::ManuallyDrop;
-use std::os::fd::FromRawFd;
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
@@ -76,14 +75,8 @@ fn selection_table(symbols: &[u8], probabilities: &[f64]) -> Vec<u8> {
     table
 }
 
-/// Standard output, unbuffered (the blocks are large), shared by the threads.
-fn stdout() -> ManuallyDrop<File> {
-    // SAFETY: descriptor 1 stays open for the whole program and is never closed here.
-    ManuallyDrop::new(unsafe { File::from_raw_fd(1) })
-}
-
 /// The ALU sequence repeated over count nucleotides, in lines of 60.
-fn repeat(out: &mut File, header: &[u8], count: usize) {
+fn repeat(mut out: &File, header: &[u8], count: usize) {
     out.write_all(header).unwrap();
     let len = ALU.len();
     // One period of the formatted text: len lines of 60 nucleotides cover len * 60 nucleotides.
@@ -137,7 +130,7 @@ struct Turn {
 }
 
 /// Writes count nucleotides drawn from table, after generator state seed, with threads workers.
-fn random(out: &mut File, header: &[u8], seed: u32, count: usize, table: &[u8], threads: usize) {
+fn random(mut out: &File, header: &[u8], seed: u32, count: usize, table: &[u8], threads: usize) {
     out.write_all(header).unwrap();
     let blocks = count.div_ceil(BLOCK);
     let n = threads.min(blocks);
@@ -152,7 +145,7 @@ fn random(out: &mut File, header: &[u8], seed: u32, count: usize, table: &[u8], 
         for first in 0..n {
             let turn = &turn;
             scope.spawn(move || {
-                let mut out = stdout();
+                let mut out = out;
                 let mut buffer = vec![b'\n'; BLOCK_LINES * (LINE + 1)];
                 for b in (first..blocks).step_by(n) {
                     let start = b * BLOCK;
@@ -201,13 +194,13 @@ fn bench_cpu() -> usize {
 fn main() {
     let n = std::env::args().nth(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1000);
     let threads = bench_cpu();
-    let mut out = stdout();
-    repeat(&mut out, b">ONE Homo sapiens alu\n", n * 2);
+    let out = File::from(std::io::stdout().as_fd().try_clone_to_owned().unwrap());
+    repeat(&out, b">ONE Homo sapiens alu\n", n * 2);
     let iub = selection_table(b"acgtBDHKMNRSVWY",
         &[0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02]);
     let mut seed = 42;
-    random(&mut out, b">TWO IUB ambiguity codes\n", seed, n * 3, &iub, threads);
+    random(&out, b">TWO IUB ambiguity codes\n", seed, n * 3, &iub, threads);
     seed = jump(seed, (n * 3) as u64);
     let homo = selection_table(b"acgt", &[0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]);
-    random(&mut out, b">THREE Homo sapiens frequency\n", seed, n * 5, &homo, threads);
+    random(&out, b">THREE Homo sapiens frequency\n", seed, n * 5, &homo, threads);
 }
