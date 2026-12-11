@@ -1,0 +1,15 @@
+[package]
+name = "pidigits-rust-bigint"
+version = "0.1.0"
+edition = "2015"
+publish = false
+rust-version = "1.84"
+resolver = "3"
+
+[dependencies]
+num-bigint = "=0.4.8"
+num-traits = "=0.2.19"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
