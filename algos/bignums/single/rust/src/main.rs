@@ -24,9 +24,8 @@ fn fibonacci() -> String {
     let mut a = BigUint::from(0u32);
     let mut b = BigUint::one();
     for _ in 0..100000 {
-        let c = &a + &b;
-        a = b;
-        b = c;
+        a += &b;
+        std::mem::swap(&mut a, &mut b);
     }
     let t = a.to_string();
     format!("fib(100000): {} digits, last {}", t.len(), &t[t.len() - 20..])
