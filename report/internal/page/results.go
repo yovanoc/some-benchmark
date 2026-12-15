@@ -42,6 +42,7 @@ type Unmeasured struct {
 	Name   string `json:"name"`
 	Lang   string `json:"lang"`
 	Failed string `json:"failed,omitempty"`
+	Status string `json:"status,omitempty"`
 	Src    string `json:"src,omitempty"`
 	SrcDir bool   `json:"srcDir,omitempty"`
 }
@@ -149,8 +150,14 @@ func tableRows(root, table, suffix string) ([]*Row, time.Time, error) {
 			if row.StdoutSha256 != "" && !sha256Hex.MatchString(row.StdoutSha256) {
 				return nil, newest, fmt.Errorf("%s: invalid stdout SHA-256", base)
 			}
+			// The Go harness writes .failed even when empty; older .slow files mixed failures and timeouts.
+			_, failedFileErr := os.Stat(base + ".failed")
 			for n := range strings.FieldsSeq(read(base + ".slow")) {
-				row.Slow = append(row.Slow, &Unmeasured{Name: n, Lang: langOf(n)})
+				status := ""
+				if failedFileErr == nil {
+					status = "timeout"
+				}
+				row.Slow = append(row.Slow, &Unmeasured{Name: n, Lang: langOf(n), Status: status})
 			}
 			// Programs that failed (error or output other than the reference): "label<tab>reason".
 			for l := range strings.Lines(read(base + ".failed")) {
@@ -166,6 +173,11 @@ func tableRows(root, table, suffix string) ([]*Row, time.Time, error) {
 			for l := range strings.Lines(read(base + ".env")) {
 				if k, v, ok := strings.Cut(strings.TrimRight(l, "\n"), "="); ok {
 					row.Env.Set(k, v)
+				}
+			}
+			for _, p := range row.Slow {
+				if status, ok := row.Env.Get("PREFLIGHT." + p.Name); ok {
+					p.Status = status
 				}
 			}
 			rows = append(rows, row)

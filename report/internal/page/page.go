@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +46,6 @@ type Data struct {
 	CPU     string      `json:"cpu"`
 	Model   string      `json:"model"`
 	Date    string      `json:"date"`
-	MaxTime float64     `json:"maxTime"`
 	Langs   [][2]string `json:"langs"`
 	// Toolchains are the versions the results were measured with (see toolchains).
 	Toolchains []Toolchain          `json:"toolchains"`
@@ -99,20 +97,8 @@ func Build(root, cpu string) (*Data, error) {
 			newest = t
 		}
 	}
-	// MAX_TIME of the benches, recorded in .env (results without it were made with the old default, 60 s).
-	maxTime := 0.0
-	for _, r := range all {
-		v, _ := r.Env.Get("MAX_TIME")
-		t := 60.0
-		if v != "" {
-			if t, err = strconv.ParseFloat(v, 64); err != nil {
-				return nil, err
-			}
-		}
-		maxTime = max(maxTime, t)
-	}
 	d := &Data{Version: Version, CPU: cpu, Model: model, Date: newest.Local().Format("2006-01-02"),
-		MaxTime: maxTime, Langs: Langs, Toolchains: toolchains(all), Tables: Tables{Multi: multi, Single: single, Opt: opt}}
+		Langs: Langs, Toolchains: toolchains(all), Tables: Tables{Multi: multi, Single: single, Opt: opt}}
 
 	// Notes of the programs that use a library outside their standard library (package libs), the
 	// programs report-exclude.txt leaves out of the ranking (shown in the details only, with the
@@ -126,6 +112,12 @@ func Build(root, cpu string) (*Data, error) {
 				note, err := libs.Note(libs.ProgramDir(algos, r.Algo, table, p.Name, p.Lang), p.Lang)
 				if err != nil {
 					return nil, err
+				}
+				if r.Algo == "threadring" && table == "multi" && p.Name == "nim" {
+					if note != "" {
+						note += " ; "
+					}
+					note += "Nim : std/asyncdispatch ne fournit pas de canal : canal asynchrone implémenté dans le programme"
 				}
 				p.Note = note
 				p.Excluded = excluded[r.Algo+" "+p.Name]

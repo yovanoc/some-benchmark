@@ -187,8 +187,8 @@ SHA-256 de sa sortie à la référence de `ALGO/expected-sha256.txt` (une ligne 
 taille n'a pas encore de référence, celle sur laquelle s'accordent le plus de programmes (au moins
 deux, sans égalité) est enregistrée ; si les programmes ne s'accordent pas, il faut l'écrire à la
 main. `make bench` fait le même contrôle pendant l'essai qui précède Hyperfine, sans exécution en
-plus : un programme en échec ou trop lent n’est pas mesuré : il est affiché « Échec » ou « > 10 s » dans le rapport, compte pour `MAX_TIME` dans le score et met son langage dernier de la ligne, et le SHA-256 vérifié est
-enregistré avec les résultats (« sortie vérifiée » dans le rapport). `BENCH_EXPECTED` remplace la
+plus : un programme en échec ou trop lent n’est pas mesuré ni imputé dans le score, et le SHA-256 vérifié est
+enregistré avec les résultats (« sortie vérifiée » dans le rapport). Sans référence, les programmes peuvent être mesurés sans empreinte ; une empreinte seule ne prouve pas le calcul interne. `BENCH_EXPECTED` remplace la
 référence par un fichier de sortie complet, et `make check-size ALGO=x SIZE=y EXPECTED=fichier` compare à
 un oracle indépendant.
 
@@ -325,7 +325,7 @@ make report BENCH_CPU=4     # résultats d'un bench lancé avec BENCH_CPU=4
 le meilleur programme du langage, coloré selon son rang (1er, 2e, 3e, dernier). Le score d'un
 langage est la moyenne géométrique, sur les benchmarks, de son temps divisé par le
 meilleur temps du benchmark (×1 = toujours premier) : chaque benchmark pèse autant quelle que soit
-sa durée. Un programme écarté (plus de `MAX_TIME`, enregistré avec les résultats) compte pour `MAX_TIME`, le score est alors un minimum (≥). La page permet
+sa durée. Les non-mesures ne sont pas imputées ; les scores partiels affichent leur couverture et ne sont comparables ni aux scores complets ni entre eux. La limite `MAX_TIME` déclarée concerne l'essai préalable, pas les mesures Hyperfine. La page permet
 de passer du tableau multi au tableau single, et du temps réel au temps CPU ou à la mémoire ;
 cliquer une ligne affiche tous ses programmes. Le fichier est autonome (CSS, script et données
 intégrés, aucune ressource externe) : il peut être envoyé ou ouvert hors ligne. Il est produit
