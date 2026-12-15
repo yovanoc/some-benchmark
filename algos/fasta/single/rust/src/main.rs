@@ -53,22 +53,67 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
     }
     out.write_all(header.as_bytes())?;
     let k = symbols.len();
+    let prefix_symbols = &symbols[..k - 1];
+    let prefix_cumulative = &cumulative[..k - 1];
     let mut line = [0u8; LINE + 1];
     while count > 0 {
         let n = count.min(LINE);
         for c in &mut line[..n] {
             let r = rng.next();
-            let mut j = 0;
-            while j < k - 1 && r >= cumulative[j] {
-                j += 1;
+            let mut symbol = symbols[k - 1];
+            for (&candidate, &threshold) in prefix_symbols.iter().zip(prefix_cumulative) {
+                if !(r >= threshold) {
+                    symbol = candidate;
+                    break;
+                }
             }
-            *c = symbols[j];
+            *c = symbol;
         }
         line[n] = b'\n';
         out.write_all(&line[..n + 1])?;
         count -= n;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_preserves_linear_selection_edges() {
+        let threshold = Random(42).next();
+        for (symbols, probabilities) in [
+            (&b"abc"[..], &[0.0, f64::NAN, 1.0][..]),
+            (&b"abc"[..], &[0.0, 0.0, 0.0][..]),
+            (&b"abc"[..], &[1.0, 0.0, 0.0][..]),
+            (&b"abc"[..], &[threshold, 1.0, 0.0][..]),
+            (&b"a"[..], &[0.0][..]),
+        ] {
+            let mut actual = Vec::new();
+            let mut rng = Random(42);
+            random(&mut actual, &mut rng, "", symbols, probabilities, 61).unwrap();
+            let mut expected = Vec::new();
+            let mut rng = Random(42);
+            for i in 0..61 {
+                let r = rng.next();
+                let mut sum = 0.0;
+                let mut j = 0;
+                while j < symbols.len() - 1 {
+                    sum += probabilities[j];
+                    if !(r >= sum) {
+                        break;
+                    }
+                    j += 1;
+                }
+                expected.push(symbols[j]);
+                if i == 59 || i == 60 {
+                    expected.push(b'\n');
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+    }
 }
 
 fn main() -> io::Result<()> {

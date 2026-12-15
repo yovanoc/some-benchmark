@@ -54,15 +54,48 @@ fn threads() -> usize {
 
 fn lines(r: &[f64], out: &mut [u8], cumulative: &[f64], symbols: &[u8]) {
     let k = symbols.len();
+    let prefix_symbols = &symbols[..k - 1];
+    let prefix_cumulative = &cumulative[..k - 1];
     for (values, line) in r.chunks(LINE).zip(out.chunks_mut(LINE + 1)) {
         for (c, &x) in line.iter_mut().zip(values) {
-            let mut j = 0;
-            while j < k - 1 && x >= cumulative[j] {
-                j += 1;
+            let mut symbol = symbols[k - 1];
+            for (&candidate, &threshold) in prefix_symbols.iter().zip(prefix_cumulative) {
+                if !(x >= threshold) {
+                    symbol = candidate;
+                    break;
+                }
             }
-            *c = symbols[j];
+            *c = symbol;
         }
         line[values.len()] = b'\n';
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_preserve_selection_edges() {
+        let values = [0.0, 0.5, 1.0, f64::NAN];
+        for (symbols, cumulative) in [
+            (&b"abc"[..], &[0.5, f64::NAN, 1.0][..]),
+            (&b"abc"[..], &[0.0, 0.0, 0.0][..]),
+            (&b"a"[..], &[0.0][..]),
+        ] {
+            let mut actual = [0; 5];
+            lines(&values, &mut actual, cumulative, symbols);
+            let mut expected = Vec::new();
+            for &x in &values {
+                let mut j = 0;
+                while j < symbols.len() - 1 && x >= cumulative[j] {
+                    j += 1;
+                }
+                expected.push(symbols[j]);
+            }
+            expected.push(b'\n');
+            assert_eq!(actual.as_slice(), expected);
+        }
     }
 }
 
