@@ -31,6 +31,54 @@ func TestModelAndDigest(t *testing.T) {
 	}
 }
 
+func TestThreadringNimNote(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "algos/threadring/bin/results")
+	if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base+".json", []byte(`{"results":[{"name":"nim"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Build(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Tables.Multi[0].Programs[0].Note; !strings.Contains(got, "canal asynchrone implémenté") {
+		t.Fatalf("missing Nim note: %q", got)
+	}
+}
+
+func TestUnmeasuredStatus(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "algos/demo/bin/results")
+	if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(ext, text string) {
+		t.Helper()
+		if err := os.WriteFile(base+ext, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".json", `{"results":[]}`)
+	write(".slow", "go\nrust\n")
+	write(".env", "MAX_TIME=7\nPREFLIGHT.go=failed\n")
+	check := func(want string) {
+		t.Helper()
+		rows, _, err := tableRows(root, "multi", "")
+		if err != nil || len(rows) != 1 || len(rows[0].Slow) != 2 {
+			t.Fatalf("rows=%v err=%v", rows, err)
+		}
+		if rows[0].Slow[0].Status != "failed" || rows[0].Slow[1].Status != want {
+			t.Fatalf("statuses: %+v %+v", rows[0].Slow[0], rows[0].Slow[1])
+		}
+	}
+	check("") // old .slow mixed failures and timeouts
+	write(".failed", "")
+	check("timeout") // Go harness separates failures into .failed
+}
+
 func TestOptionsAndSummary(t *testing.T) {
 	tool, opts := options(`env GOAMD64=v3 go build -o bin/x "./a b" -ldflags '-s -w'`)
 	if tool != "go" || !slices.Equal(opts, []string{"GOAMD64=v3", "build", "-ldflags", "-s -w"}) {

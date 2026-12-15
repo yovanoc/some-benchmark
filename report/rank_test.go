@@ -16,9 +16,10 @@ type cell struct {
 	Cls      string   `json:"cls"`
 	Excluded []string `json:"excluded"`
 	Slow     bool     `json:"slow"`
-	Failed   bool     `json:"failed"`
-	Names    []string `json:"names"`
-	P        struct {
+	Names    []struct {
+		Name string `json:"name"`
+	} `json:"names"`
+	P struct {
 		Name string `json:"name"`
 	} `json:"p"`
 }
@@ -81,7 +82,7 @@ func TestRank(t *testing.T) {
 			prog("java", "java", 0.1, "excluded", "exclu à la main"),
 			prog("zig", "zig", 0.2, "foreign", map[string]any{"pct": 80, "unknown": 0, "libs": map[string]any{"libzstd": 79.5}}),
 			prog("nim", "nim", 0.3, "runs", 0)),
-		// 2: a language left out (slow or failed) is last, no measured one is.
+		// 2: unmeasured languages do not affect the ranks of measured ones.
 		row([]map[string]any{{"lang": "go", "name": "go"}, {"lang": "zig", "name": "zig", "failed": "exit code 3"},
 			{"lang": "nim", "name": "nim", "failed": "output differs from the reference"}},
 			prog("rust", "rust", 1), prog("c", "c", 2), prog("java", "java", 3)),
@@ -117,17 +118,13 @@ func TestRank(t *testing.T) {
 	}
 
 	c = cells[2]
-	if c["rust"].Cls != "c1" || c["c"].Cls != "c2" || c["java"].Cls != "c3" || c["java"].Rank != 3 {
+	if c["rust"].Cls != "c1" || c["c"].Cls != "c2" || c["java"].Cls != "cl" || c["java"].Rank != 3 {
 		t.Errorf("measured, with a language left out: %+v %+v %+v", c["rust"], c["c"], c["java"])
 	}
-	if g := c["go"]; !g.Slow || g.Cls != "cl" || g.Failed || !slices.Equal(g.Names, []string{"go : plus de 10 s"}) {
-		t.Errorf("go slow: %+v", g)
-	}
-	if z := c["zig"]; !z.Failed || z.Cls != "cl" || !slices.Equal(z.Names, []string{"zig : échec (code de sortie 3)"}) {
-		t.Errorf("zig failed: %+v", z)
-	}
-	if n := c["nim"]; !slices.Equal(n.Names, []string{"nim : échec (sortie différente de la référence)"}) {
-		t.Errorf("nim failed: %+v", n)
+	for _, lang := range []string{"go", "zig", "nim"} {
+		if got := c[lang]; !got.Slow || got.Cls != "" || len(got.Names) != 1 || got.Names[0].Name != lang {
+			t.Errorf("%s unmeasured: %+v", lang, got)
+		}
 	}
 
 	c = cells[3]

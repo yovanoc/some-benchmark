@@ -125,8 +125,7 @@ try { Object.assign(state, JSON.parse(localStorage.getItem('bench-report') || '{
 // Best program per language in a row, and its rank: dense ranking on the shown (rounded) values,
 // so equal values share a place and the next value takes the next place (1st, 1st, 2nd, 3rd).
 // The largest value is "last" unless it is also the smallest (every value equal); "last" takes
-// precedence over 2nd or 3rd. A language whose programs were all left out (> MAX_TIME or failed) is
-// last, and then no measured program of the row is.
+// precedence over 2nd or 3rd. Programs without measurements are not ranked.
 // A program spending more than FOREIGN_MAX % of its CPU time in libraries of other languages
 // (make foreign) measures those libraries, not its language: it is not ranked.
 const FOREIGN_MAX = 50;
@@ -135,11 +134,18 @@ const foreignTip = f => `${f.pct.toFixed(1)} % du temps CPU dans des bibliothèq
   (f.unknown >= 1 ? ` (${f.unknown.toFixed(1)} % non attribué)` : '');
 const failText = r => r === 'output differs from the reference' ? 'sortie différente de la référence'
   : r.replace(/^exit code (\d+)$/, "code de sortie $1");
+const slowText = (p, row) => {
+  const reason = p.failed ? `Échec (${failText(p.failed)})` : p.status === 'failed' ? 'Échec'
+    : p.status === 'timeout' ? 'Délai dépassé ou code 124' : 'Échec ou délai dépassé (inconnu)';
+  const limit = row.env && row.env.MAX_TIME;
+  return reason + (limit ? ` · limite déclarée : ${limit} s` : ' · limite non enregistrée');
+};
 function rank(row, met) {
   const m = METRIC[met], cells = {}, excluded = [];
   for (const p of row.programs) {
     const v = p[met];
     const reason = p.excluded ? p.excluded // report-exclude.txt
+      : row.algo === 'zstd' && p.lang === 'java' && /niveau 1 n'est pas fait/i.test(p.note || '') ? p.note
       : p.foreign && p.foreign.pct > FOREIGN_MAX ? foreignTip(p.foreign)
       : !p.runs || p.failed || !Number.isFinite(v) ? 'Mesures manquantes ou en échec' : '';
     if (reason) { excluded.push({p, reason}); continue; }
@@ -150,24 +156,16 @@ function rank(row, met) {
     cells[p.lang] ??= {excluded: []};
     cells[p.lang].excluded?.push(`${p.name} : ${reason}`);
   }
-  // Left out: slower than MAX_TIME, or failed (an error, or an output other than the reference).
-  // The cell shows "Échec" when every left-out program of the language failed.
   for (const p of row.slow) {
-    cells[p.lang] ??= {slow: true, names: [], failed: true};
-    if (!cells[p.lang].slow) continue;
-    cells[p.lang].names.push(p.failed ? `${p.name} : échec (${failText(p.failed)})` : `${p.name} : plus de ${D.maxTime} s`);
-    if (!p.failed) cells[p.lang].failed = false;
+    cells[p.lang] ??= {slow: true, names: []};
+    if (cells[p.lang].slow) cells[p.lang].names.push(p);
   }
   const distinct = [...new Set(measured.map(c => c.shown))].sort((a, b) => a - b);
-  // A language left out (> MAX_TIME or failed) is the last of the row: no measured program is then.
-  const leftOut = Object.values(cells).some(c => c.slow);
-  const worst = leftOut ? undefined : distinct[distinct.length - 1];
+  const worst = distinct[distinct.length - 1];
   for (const c of measured) {
     c.rank = distinct.indexOf(c.shown) + 1;
     c.cls = c.rank === 1 ? 'c1' : c.shown === worst ? 'cl' : c.rank === 2 ? 'c2' : c.rank === 3 ? 'c3' : '';
   }
-  // Every program of the language left out (> MAX_TIME or failed): last of the row.
-  for (const c of Object.values(cells)) if (c.slow) c.cls = 'cl';
   return cells;
 }
 
@@ -240,13 +238,12 @@ function versions() {
 function renderMethod() {
   const link = (url, text) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
   const specs = sel.tag ? '' : ['multi', 'single'].filter(k => D.tables[k]).map(k => `<li>Algorithmes naïfs du tableau ${TBL_NAME[k]} : ${D.tables[k].map(r => link(repoUrl(`algos/${r.algo}/${k}/README.md`), r.algo)).join(', ')}</li>`).join('');
-  const max = D.maxTime;
   document.getElementById('foot').innerHTML = `
 <h2>Calcul du score</h2>
 <p>Pour chaque benchmark, le temps (ou la mémoire) de chaque langage est divisé par le meilleur du benchmark ;
 le score d'un langage est la moyenne géométrique de ces rapports. ×1 voudrait dire premier partout ; ×2, deux fois plus lent que le meilleur en moyenne.
 Chaque benchmark pèse autant quelle que soit sa durée, et « deux fois plus lent » coûte autant partout (Fleming et Wallace, 1986).
-Chaque cellule est le meilleur programme du langage, à la médiane des exécutions mesurées par hyperfine.${max ? ` Un programme qui échoue, dont la sortie diffère de la référence ou qui dépasse ${max} s est compté ${max} s : le score du langage est alors un minimum (≥).` : ''}
+Chaque cellule est le meilleur programme du langage, à la médiane des exécutions mesurées par hyperfine. Les non-mesures ne sont pas imputées ; les scores partiels (*) ne sont comparables ni aux scores complets ni entre eux. La limite déclarée concerne l'essai préalable, pas les mesures suivantes.
 Un † signale un langage dont la bibliothèque standard n'offre pas ce que l'algorithme demande (bibliothèque tierce ou substitut, précisé au survol).</p>
 <h2>Méthode : des algorithmes naïfs</h2>
 <p>Dans chaque tableau, tous les langages suivent le même algorithme naïf, décrit dans le <code>README.md</code> du tableau : la même structure de calcul,
@@ -293,11 +290,8 @@ function render() {
   const rows = D.tables[state.tbl], m = METRIC[state.met];
   const ranked = rows.map(r => rank(r, state.met));
   const langs = LANGS.filter(([l]) => ranked.some(c => c[l]));
-  // Score of a language: geometric mean, over the benchmarks, of its time divided by the
-  // best time of the benchmark (1 = always the fastest). A program left out because slower than
-  // maxTime counts as maxTime, so its score is then a lower bound (shown with ≥). Each benchmark
-  // weighs the same whatever its duration, and twice as slow costs the same everywhere.
-  const score = Object.fromEntries(langs.map(([l]) => [l, {log: 0, n: 0, slow: 0}]));
+  // Geometric mean of measured ratios; missing measurements are never imputed.
+  const score = Object.fromEntries(langs.map(([l]) => [l, {log: 0, n: 0}]));
   ranked.forEach(c => {
     const measured = Object.values(c).filter(x => x.rank > 0);
     if (!measured.length) return;
@@ -305,28 +299,28 @@ function render() {
     langs.forEach(([l]) => {
       const x = c[l];
       if (x && x.rank > 0) { score[l].log += Math.log(x.v / best); score[l].n++; }
-      else if (x && x.slow && state.met !== 'mem' && D.maxTime) { score[l].log += Math.log(Math.max(D.maxTime / best, 1)); score[l].n++; score[l].slow++; }
     });
   });
-  const scored = langs.filter(([l]) => score[l].n).map(([l, name]) => ({l, name, g: Math.exp(score[l].log / score[l].n), cnt: score[l].n, slow: score[l].slow})).sort((a, b) => a.g - b.g);
+  const scored = langs.filter(([l]) => score[l].n).map(([l, name]) => ({l, name, g: Math.exp(score[l].log / score[l].n), cnt: score[l].n})).sort((a, b) => (b.cnt === rows.length) - (a.cnt === rows.length) || a.g - b.g);
   const fmtG = (x, d = 2) => '×' + x.g.toFixed(d).replace('.', ',');
   const label = TBL_NAME[state.tbl];
   const metWord = state.met === 'wall' ? 'temps' : state.met === 'cpu' ? 'temps CPU' : 'mémoire';
-  const top = scored.filter(x => fmtG(x) === fmtG(scored[0] || {g: 0}));
-  document.getElementById('title').textContent = scored.length
-    ? `${top.map(x => x.name).join(' et ')} ${top.length > 1 ? 'sont' : 'est'} ${state.met === 'mem' ? 'le plus économe' : 'le plus rapide'} : ${fmtG(scored[0])}`
-    : 'Aucun résultat ' + label;
+  const complete = scored.filter(x => x.cnt === rows.length);
+  const top = complete.filter(x => fmtG(x) === fmtG(complete[0] || {g: 0}));
+  document.getElementById('title').textContent = rows.length >= 2 && complete.length >= 2
+    ? `${top.map(x => x.name).join(' et ')} ${top.length > 1 ? 'sont' : 'est'} ${state.met === 'mem' ? 'le plus économe' : 'le plus rapide'} : ${fmtG(complete[0])}`
+    : 'Comparaison complète indisponible · ' + label;
   document.getElementById('gridh').textContent = m.h;
   document.getElementById('podh').textContent = `Score par langage, ${metWord}`;
   renderMethod();
   // Colors of the scores as in the grid: dense ranking on the shown scores (equal scores share a
   // place), 1st, 2nd and 3rd, and "last" for the worst score unless every score is equal.
-  const shownG = [...new Set(scored.map(x => fmtG(x)))];
+  const shownG = [...new Set(complete.map(x => fmtG(x)))];
   document.getElementById('pod').innerHTML = scored.map(x => {
-    const tip = `${x.name} : ${fmtG(x, 3)} sur ${x.cnt} benchmark${x.cnt > 1 ? 's' : ''}` + (x.slow ? `, dont ${x.slow} non mesuré${x.slow > 1 ? 's' : ''} (échec ou plus de ${D.maxTime} s), compté${x.slow > 1 ? 's' : ''} ${D.maxTime} s : score minimal` : '');
+    const tip = `${x.name} : ${fmtG(x, 3)} sur ${x.cnt}/${rows.length} benchmarks`;
     const place = shownG.indexOf(fmtG(x)) + 1;
-    const cls = place === 1 ? 'c1' : place === shownG.length ? 'cl' : place === 2 ? 'c2' : place === 3 ? 'c3' : 'c0';
-    return `<div class="r" title="${esc(tip)}"><span>${esc(x.name)}</span><div class="bar"><i class="${cls}" style="width:${(100 / x.g).toFixed(2)}%"></i></div><span class="n">${x.slow ? '≥ ' : ''}${fmtG(x)}</span></div>`;
+    const cls = x.cnt !== rows.length ? 'c0' : place === 1 ? 'c1' : place === shownG.length ? 'cl' : place === 2 ? 'c2' : place === 3 ? 'c3' : 'c0';
+    return `<div class="r" title="${esc(tip)}"><span>${esc(x.name)}${x.cnt < rows.length ? ' *' : ''}</span><div class="bar"><i class="${cls}" style="width:${(100 / x.g).toFixed(2)}%"></i></div><span class="n">${fmtG(x)} · ${x.cnt}/${rows.length}</span></div>`;
   }).join('');
   const head = `<thead><tr><th>Benchmark</th>${langs.map(([l, n]) => { const tip = langTip(l, n); return tip ? `<th title="${esc(tip)}"><span class="tip">${esc(n)}</span></th>` : `<th>${esc(n)}</th>`; }).join('')}</tr></thead>`;
   const body = rows.map((r, i) => {
@@ -335,7 +329,7 @@ function render() {
       const x = c[l];
       if (!x) return '<td><span class="dash">—</span></td>';
       if (x.excluded) return `<td title="${esc(x.excluded.join(' · '))}">Écarté</td>`;
-      if (x.slow) return `<td title="${esc(x.names.join('\n'))}"><span class="chip ${x.cls}">${x.failed ? 'Échec' : `&gt; ${D.maxTime} s`}</span></td>`;
+      if (x.slow) return `<td title="${esc(x.names.map(p => p.name).join(', '))}">${esc(x.names.map(p => slowText(p, r)).join(' · '))}</td>`;
       const p = x.p, tip = `${p.name} · ${p.wall.toFixed(3)} s réel · ${p.cpu.toFixed(3)} s CPU · ${p.mem.toFixed(1)} Mio` + (p.failed ? ` · ${p.failed}/${p.runs} exécutions en échec` : '') + (p.note ? `\n† ${p.note}` : '');
       return `<td title="${esc(tip)}"><span class="${x.cls ? 'chip ' + x.cls : 'plain'}">${m.fmt(x.v)}${p.failed ? ' *' : ''}${p.note ? ' †' : ''}</span></td>`;
     }).join('');
@@ -351,9 +345,10 @@ function render() {
       const stCell = ([text, tip]) => `<td class="st"${tip && tip !== text ? ` title="${esc(tip)}"` : ''}>${esc(text)}</td>`;
       det = `<tr class="det"><td colspan="${langs.length + 1}"><table><thead><tr><th>Programme</th><th>Temps réel</th><th>Temps CPU</th><th>Mémoire</th><th title="Part du temps CPU passée dans des bibliothèques écrites dans un autre langage (perf, make foreign) ; au-delà de ${FOREIGN_MAX} %, hors classement">Libs ext.</th><th>Exécutions</th><th></th><th class="st">Statut</th></tr></thead><tbody>${
         ps.map(p => { const st = status(p); return `<tr${st[0] ? ' class="excl"' : ''}><td>${progName(p)}${p.note ? ` <span class="tip" title="${esc(p.note)}">†</span>` : ''}</td><td>${p.wall.toFixed(3)} s</td><td>${p.cpu.toFixed(3)} s</td><td>${p.mem.toFixed(1)} Mio</td><td${p.foreign ? ` title="${esc(foreignTip(p.foreign))}"` : ''}>${p.foreign ? p.foreign.pct.toFixed(1) + ' %' : '–'}</td><td>${p.runs - p.failed}/${p.runs}</td><td>${srcLink(p)}</td>${stCell(st)}</tr>`; }).join('')
-      }${r.slow.map(s => `<tr class="excl"><td>${esc(s.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>${srcLink(s)}</td>${stCell([s.failed ? `échec (${failText(s.failed)}) : non mesuré, compté ${D.maxTime} s` : `plus de ${D.maxTime} s : non mesuré, compté ${D.maxTime} s`, ''])}</tr>`).join('')}</tbody></table></td></tr>`;
+      }${r.slow.map(s => `<tr class="excl"><td>${esc(s.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>${srcLink(s)}</td>${stCell([slowText(s, r) + ' : non mesuré', ''])}</tr>`).join('')}</tbody></table></td></tr>`;
     }
-    return `<tr class="row" tabindex="0" data-k="${esc(key)}" aria-expanded="${open}"><td><b>${esc(r.algo)}</b><small>${esc(r.size)}${r.stdoutSha256 ? ' · sortie vérifiée' : ''}</small></td>${tds}</tr>${det}`;
+    const limit = r.env && r.env.MAX_TIME;
+    return `<tr class="row" tabindex="0" data-k="${esc(key)}" aria-expanded="${open}"><td><b>${esc(r.algo)}</b><small>${esc(r.size)}${r.stdoutSha256 ? ' · sortie vérifiée' : ''} · ${limit ? `limite déclarée : ${esc(limit)} s` : 'limite non enregistrée'}</small></td>${tds}</tr>${det}`;
   }).join('');
   document.getElementById('t').innerHTML = head + '<tbody>' + body + '</tbody>';
   for (const g of ['tbl', 'met']) for (const b of document.querySelectorAll(`#${g} button`)) b.setAttribute('aria-pressed', b.dataset.v === state[g]);
