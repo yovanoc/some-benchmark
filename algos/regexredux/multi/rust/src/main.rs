@@ -6,6 +6,7 @@
 
 
 use regex::bytes::Regex;
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::thread;
 
@@ -30,9 +31,11 @@ fn replace(pattern: &str, replacement: &str, seq: &[u8]) -> Vec<u8> {
 /// Task 0: the five replacements, one after the other; task i (1 to 9): variant i - 1.
 fn task(i: usize, seq: &[u8]) -> usize {
     if i == 0 {
-        let mut s = seq.to_vec();
+        let mut s = Cow::Borrowed(seq);
         for (pattern, replacement) in IUB {
-            s = replace(pattern, replacement, &s);
+            if let Cow::Owned(next) = Regex::new(pattern).unwrap().replace_all(&s, replacement.as_bytes()) {
+                s = Cow::Owned(next);
+            }
         }
         s.len()
     } else {

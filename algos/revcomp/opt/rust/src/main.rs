@@ -13,8 +13,13 @@ fn fill(comp: &[u8; 256], seq: &[u8], out: &mut [u8], first: usize, last: usize)
     let len = seq.len();
     for l in first..last {
         let end = ((l + 1) * LINE).min(len);
-        for i in l * LINE..end {
-            out[i + l - first * (LINE + 1)] = comp[seq[len - 1 - i] as usize];
+        let start = l * LINE;
+        let output_start = start + l - first * (LINE + 1);
+        for (dst, &src) in out[output_start..output_start + end - start]
+            .iter_mut()
+            .zip(seq[len - end..len - start].iter().rev())
+        {
+            *dst = comp[src as usize];
         }
         out[end + l - first * (LINE + 1)] = b'\n';
     }

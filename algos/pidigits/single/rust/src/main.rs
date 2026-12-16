@@ -19,7 +19,8 @@ fn main() -> io::Result<()> {
     while i < n {
         k += 1;
         let k2 = 2 * k + 1;
-        acc = (&acc + &num * 2u32) * k2;
+        acc += &num * 2u32;
+        acc *= k2;
         den *= k2;
         num *= k;
         if num > acc {
