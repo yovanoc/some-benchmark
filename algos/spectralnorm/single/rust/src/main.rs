@@ -1,9 +1,11 @@
-// spectral-norm, single-threaded, the plain algorithm shared by every program of the
-// single-thread table (c-single, tenor-single, zig-single): A(i, j) computed and divided for
-// each element, one scalar sum per row, no explicit vector and no reciprocal approximation.
+// spectral-norm, single table (SPEC.md, annex A.13), one thread: 10 rounds of v = AᵗA·u, u = AᵗA·v,
+// with A(i, j) = 1 / ((i+j)(i+j+1)/2 + i + 1), the denominator computed in integers then divided
+// for each element (no cached matrix, no approximate reciprocal), and one scalar sum per row in the
+// order j = 0 … n-1; then sqrt(u·v / v·v), each dot product a single sum in index order, printed
+// with 9 decimals.
 
 fn a(i: usize, j: usize) -> f64 {
-    1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as f64
+    1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as i64 as f64 // signed: one cvtsi2sd on x86-64-v1, as C int; usize→f64 takes several
 }
 
 fn av(v: &[f64], out: &mut [f64]) {

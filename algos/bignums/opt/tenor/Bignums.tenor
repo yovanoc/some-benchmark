@@ -1,97 +1,327 @@
-import tenor.math.BigInteger;
-import tenor.math.Numbers;
-import tenor.util.concurrent.AtomicInt64;
+// bignums, opt (SPEC.md §5.4 and annex A.1): the single's arithmetic and computations, with one
+// feature of §5.4, family 1 (standard threads): the four computations of a round are independent
+// and run on min(T, 4) threads, the calling one included, created for the round: thread t takes
+// computations t, t + T... in the order fibonacci, factorial, sqrt(2), e. The split is fixed:
+// an atomic counter (AtomicInt64) slowed the arithmetic down by 40 % (see JOURNAL.md, opt table).
+// The rounds run one after the other. T = BENCH_CPU, else the number of logical processors. The
+// single's description follows.
+//
+// bignums, single (SPEC.md, annex A.1): four computations on multiprecision naturals, each converted
+// to decimal text: 6000! (f = f * k for k = 2..6000), fib(100000) (a = a + b, then a and b
+// swapped), sqrt(2) to 1000 decimals (s = 2 * 10^2000, x = 14 * 10^999, twelve Newton steps
+// x = (x + s / x) / 2) and e to 1000 decimals (term = 10^1010, e = term, then term = term / k and
+// e = e + term for k = 1..459, and e = e / 10^10). The four run r times; the lines of the last
+// round are printed, then the total length of the 4r decimal texts.
+// The arithmetic is written here: uint32 limbs in base 2^32, least significant first, no leading
+// zero limb, in an array that at least doubles when it runs out of room; uint64 intermediate
+// products and carries; one-pass addition, multiplication and division by a one-limb number;
+// Knuth's algorithm D for the long division; decimal text by repeated division of a copy by 10^9.
 
-/**
- * bignums, optimized table (see algos/OPT.md): the single-thread algorithm, with the 4r
- * computations (four per round, every round independent) run by BENCH_CPU Threads taking them from
- * an atomic counter; the lines of the last round are printed. As in the single-thread table: 6000!,
- * fib(100000), sqrt(2) and e to 1000 decimals on multiprecision integers (Newton and a fixed-point
- * series), each converted to decimal text, the whole repeated r times, with the multiprecision
- * integers of the standard library (tenor.math.BigInteger).
- */
+import tenor.math.Numbers;
+
 public class Bignums {
+    /** A natural number: limbs d[0..n) least significant first, d[n - 1] != 0, n = 0 for zero. */
+    static final class Big {
+        uint32[] d;
+        uint64 n;
+
+        Big(uint32[] d, uint64 n) {
+            this.d = d;
+            this.n = n;
+        }
+
+        static Big small(uint32 v) {
+            uint32[] d = new uint32[1];
+            d[0] = v;
+            Big x = new Big(d, 1);
+            x.trim();
+            return x;
+        }
+
+        Big copy() {
+            uint32[] c = new uint32[n > 0 ? n : 1];
+            System.arraycopy(d, 0, c, 0, n);
+            return new Big(c, n);
+        }
+
+        void trim() {
+            while (n > 0 and d[n - 1] == 0) {
+                n = n - 1;
+            }
+        }
+
+        /** Sets the length to len >= n, the new limbs zero; the array at least doubles when it lacks room. */
+        void grow(uint64 len) {
+            if (len > d.length) {
+                uint32[] bigger = new uint32[len > 2 * d.length ? len : 2 * d.length];
+                System.arraycopy(d, 0, bigger, 0, n);
+                d = bigger;
+            }
+            for (uint64 i = n; i < len; i = i + 1) {
+                d[i] = 0;
+            }
+            n = len;
+        }
+
+        void push(uint32 v) {
+            grow(n + 1);
+            d[n - 1] = v;
+        }
+
+        /** this = this + y: one pass, carry propagated. */
+        void add(Big y) {
+            if (n < y.n) {
+                grow(y.n);
+            }
+            uint32[] x = d;
+            uint32[] v = y.d;
+            uint64 carry = 0;
+            uint64 i = 0;
+            while (i < y.n) {
+                uint64 s = (uint64) x[i] + (uint64) v[i] + carry;
+                x[i] = (uint32) s;
+                carry = s >> 32;
+                i = i + 1;
+            }
+            while (i < n) {
+                uint64 s = (uint64) x[i] + carry;
+                x[i] = (uint32) s;
+                carry = s >> 32;
+                i = i + 1;
+            }
+            if (carry != 0) {
+                push((uint32) carry);
+            }
+        }
+
+        /** this = this * m: one pass, 64-bit carry. */
+        void mulSmall(uint32 m) {
+            uint32[] x = d;
+            uint64 mm = (uint64) m;
+            uint64 carry = 0;
+            for (uint64 i = 0; i < n; i = i + 1) {
+                uint64 p = (uint64) x[i] * mm + carry;
+                x[i] = (uint32) p;
+                carry = p >> 32;
+            }
+            if (carry != 0) {
+                push((uint32) carry);
+            }
+            trim(); // m = 0
+        }
+
+        /** this = this / m, returns this % m: one pass from the most significant limb. */
+        uint32 divSmall(uint32 m) {
+            uint32[] x = d;
+            uint64 mm = (uint64) m;
+            uint64 rem = 0;
+            uint64 i = n;
+            while (i > 0) {
+                i = i - 1;
+                uint64 cur = rem << 32 | (uint64) x[i];
+                x[i] = (uint32) (cur / mm);
+                rem = cur % mm;
+            }
+            trim();
+            return (uint32) rem;
+        }
+    }
+
+    /** Number of limbs, then limbs from the most significant. */
+    static int32 cmp(Big a, Big b) {
+        if (a.n != b.n) {
+            return a.n < b.n ? -1 : 1;
+        }
+        uint64 i = a.n;
+        while (i > 0) {
+            i = i - 1;
+            if (a.d[i] != b.d[i]) {
+                return a.d[i] < b.d[i] ? -1 : 1;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * a / b, truncated: Knuth's algorithm D (TAOCP vol. 2, 4.3.1) in base 2^32, on copies of a and
+     * b shifted left until the top bit of b is set; a one-limb divisor goes through divSmall.
+     */
+    static Big divide(Big a, Big b) {
+        if (b.n == 1) {
+            Big q = a.copy();
+            q.divSmall(b.d[0]);
+            return q;
+        }
+        if (cmp(a, b) < 0) {
+            return new Big(new uint32[1], 0);
+        }
+        uint64 m = a.n;
+        uint64 n = b.n;
+        uint64 s = 0;
+        while ((b.d[n - 1] << s) < 0x80000000) {
+            s = s + 1;
+        }
+        // Shifts on uint64: by 32 (s = 0) they give 0.
+        uint32[] vn = new uint32[n];
+        for (uint64 i = n - 1; i > 0; i = i - 1) {
+            vn[i] = (uint32) (((uint64) b.d[i] << s) | ((uint64) b.d[i - 1] >> (32 - s)));
+        }
+        vn[0] = (uint32) ((uint64) b.d[0] << s);
+        uint32[] un = new uint32[m + 1];
+        un[m] = (uint32) ((uint64) a.d[m - 1] >> (32 - s));
+        for (uint64 i = m - 1; i > 0; i = i - 1) {
+            un[i] = (uint32) (((uint64) a.d[i] << s) | ((uint64) a.d[i - 1] >> (32 - s)));
+        }
+        un[0] = (uint32) ((uint64) a.d[0] << s);
+        Big q = new Big(new uint32[m - n + 1], m - n + 1);
+        uint64 vtop = (uint64) vn[n - 1];
+        uint64 vnext = (uint64) vn[n - 2];
+        uint64 j = m - n + 1;
+        while (j > 0) {
+            j = j - 1;
+            // Estimate from the two top limbs, corrected by the next limb of the divisor.
+            uint64 top = ((uint64) un[j + n] << 32) | (uint64) un[j + n - 1];
+            uint64 qhat = top / vtop;
+            uint64 rhat = top % vtop;
+            while ((qhat >> 32) != 0 or qhat * vnext > ((rhat << 32) | (uint64) un[j + n - 2])) {
+                qhat = qhat - 1;
+                rhat = rhat + vtop;
+                if ((rhat >> 32) != 0) {
+                    break;
+                }
+            }
+            // un[j..j+n] -= qhat * vn
+            uint64 carry = 0;
+            uint64 borrow = 0;
+            for (uint64 i = 0; i < n; i = i + 1) {
+                uint64 p = qhat * (uint64) vn[i] + carry;
+                carry = p >> 32;
+                uint64 t = (uint64) un[j + i] - (p & 0xFFFFFFFF) - borrow;
+                un[j + i] = (uint32) t;
+                borrow = t >> 63;
+            }
+            uint64 last = (uint64) un[j + n] - carry - borrow;
+            un[j + n] = (uint32) last;
+            if ((last >> 63) != 0) {
+                // qhat was one too large: add the divisor back.
+                qhat = qhat - 1;
+                carry = 0;
+                for (uint64 i = 0; i < n; i = i + 1) {
+                    uint64 sum = (uint64) un[j + i] + (uint64) vn[i] + carry;
+                    un[j + i] = (uint32) sum;
+                    carry = sum >> 32;
+                }
+                un[j + n] = (uint32) ((uint64) un[j + n] + carry);
+            }
+            q.d[j] = (uint32) qhat;
+        }
+        q.trim();
+        return q;
+    }
+
+    /**
+     * Decimal text: repeated division of a copy by 10^9, the chunks written from the last one, on
+     * 9 digits padded with zeros except the first.
+     */
+    static String text(Big x) {
+        Big t = x.copy();
+        uint32[] chunks = new uint32[x.n * 10 / 9 + 2]; // 32 n log10(2) / 9 + 1 at most
+        uint64 k = 0;
+        while (t.n > 0) {
+            chunks[k] = t.divSmall(1000000000);
+            k = k + 1;
+        }
+        StringBuilder s = new StringBuilder();
+        if (k == 0) {
+            s.append(0);
+        } else {
+            k = k - 1;
+            s.append(chunks[k]);
+        }
+        String zeros = "000000000";
+        while (k > 0) {
+            k = k - 1;
+            String c = "" + chunks[k];
+            s.append(zeros.substring(c.length(), 9)).append(c);
+        }
+        return s.toString();
+    }
+
+    /** 10^n: 1 multiplied n times by 10. */
+    static Big power10(int32 n) {
+        Big x = Big.small(1);
+        for (int32 i = 0; i < n; i = i + 1) {
+            x.mulSmall(10);
+        }
+        return x;
+    }
+
     static String decimals(String name, String t) {
         return name + ": " + t.substring(0, 1) + "." + t.substring(1, 11) + " ... " + t.substring(t.length() - 20, t.length());
     }
 
-    static BigInteger power10(int32 e) {
-        BigInteger ten = BigInteger.ONE.multiply(10);
-        return ten.pow((uint32) e);
+    /** The output line of a computation and the length of its decimal text. */
+    static final class Line {
+        final String text;
+        final uint64 digits;
+
+        Line(String text, uint64 digits) {
+            this.text = text;
+            this.digits = digits;
+        }
     }
 
-    static String factorial() {
-        BigInteger f = BigInteger.ONE;
-        for (int64 k = 2; k <= 6000; k = k + 1) {
-            f = f.multiply(k);
+    static Line factorial() {
+        Big f = Big.small(1);
+        for (uint32 k = 2; k <= 6000; k = k + 1) {
+            f.mulSmall(k);
         }
-        String t = f.toString();
+        String t = text(f);
         uint8[] digits = t.toUtf8();
-        int64 sum = 0;
+        uint64 sum = 0;
         for (uint64 i = 0; i < digits.length; i = i + 1) {
-            sum = sum + (int64) digits[i] - 48;
+            sum = sum + (uint64) digits[i] - 48;
         }
-        return "6000!: " + t.length() + " digits, sum " + sum;
+        return new Line("6000!: " + t.length() + " digits, sum " + sum, t.length());
     }
 
-    static String fibonacci() {
-        BigInteger a = BigInteger.ZERO;
-        BigInteger b = BigInteger.ONE;
+    static Line fibonacci() {
+        Big a = Big.small(0);
+        Big b = Big.small(1);
         for (int32 k = 0; k < 100000; k = k + 1) {
-            BigInteger c = a.add(b);
+            a.add(b);
+            Big c = a;
             a = b;
             b = c;
         }
-        String t = a.toString();
-        return "fib(100000): " + t.length() + " digits, last " + t.substring(t.length() - 20, t.length());
+        String t = text(a);
+        return new Line("fib(100000): " + t.length() + " digits, last " + t.substring(t.length() - 20, t.length()), t.length());
     }
 
-    static String sqrt2() {
-        BigInteger s = power10(2000).multiply(2);
-        BigInteger x = power10(999).multiply(14);
-        BigInteger two = BigInteger.ONE.multiply(2);
+    static Line sqrt2() {
+        Big s = power10(2000);
+        s.mulSmall(2);
+        Big x = power10(999);
+        x.mulSmall(14);
         for (int32 k = 0; k < 12; k = k + 1) {
-            x = x.add(s.divide(x)).divide(two);
+            Big q = divide(s, x);
+            x.add(q);
+            x.divSmall(2);
         }
-        return decimals("sqrt(2)", x.toString());
+        String t = text(x);
+        return new Line(decimals("sqrt(2)", t), t.length());
     }
 
-    static String euler() {
-        BigInteger term = power10(1010);
-        BigInteger e = term;
-        for (int64 k = 1; k < 460; k = k + 1) {
-            term = term.divide(BigInteger.ONE.multiply(k));
-            e = e.add(term);
+    static Line euler() {
+        Big term = power10(1010);
+        Big e = term.copy();
+        for (uint32 k = 1; k <= 459; k = k + 1) {
+            term.divSmall(k);
+            e.add(term);
         }
-        e = e.divide(power10(10));
-        return decimals("e", e.toString());
-    }
-
-    /** Takes computations j (round j / 4, kind j % 4) until none is left; keeps the last round. */
-    static final class Worker implements Runnable {
-        final int32 r;
-        final AtomicInt64 next;
-        final String[] lines;
-
-        Worker(int32 r, AtomicInt64 next, String[] lines) {
-            this.r = r;
-            this.next = next;
-            this.lines = lines;
-        }
-
-        public void run() {
-            while (true) {
-                int64 j = next.addAndGet(1) - 1;
-                if (j >= 4 * (int64) r) {
-                    return;
-                }
-                int64 kind = j % 4;
-                String line = kind == 0 ? factorial() : kind == 1 ? fibonacci() : kind == 2 ? sqrt2() : euler();
-                if (j / 4 == (int64) r - 1) {
-                    lines[kind] = line;
-                }
-            }
-        }
+        e = divide(e, power10(10));
+        String t = text(e);
+        return new Line(decimals("e", t), t.length());
     }
 
     /** BENCH_CPU when it holds a positive number, else the logical processors available. */
@@ -109,23 +339,75 @@ public class Bignums {
         return (int32) Runtime.getRuntime().availableProcessors();
     }
 
+    /** The indices of the four computations (their lines), longest first. */
+    static final int32[] ORDER = [1, 0, 2, 3];
+
+    static Line compute(int32 index) {
+        if (index == 0) {
+            return factorial();
+        }
+        if (index == 1) {
+            return fibonacci();
+        }
+        if (index == 2) {
+            return sqrt2();
+        }
+        return euler();
+    }
+
+    /** Computations first, first + step... of ORDER, each line written at its index. */
+    static final class Share implements Runnable {
+        final Line[] lines;
+        final int32 first;
+        final int32 step;
+
+        Share(Line[] lines, int32 first, int32 step) {
+            this.lines = lines;
+            this.first = first;
+            this.step = step;
+        }
+
+        public void run() {
+            for (int32 k = first; k < 4; k = k + step) {
+                lines[ORDER[k]] = compute(ORDER[k]);
+            }
+        }
+    }
+
+    /** One round: its four computations shared by `threads` threads, the calling one included. */
+    static Line[] round(int32 threads) throws InterruptedException {
+        Line[] lines = new Line[4];
+        Thread[] helpers = new Thread[(uint64) (threads - 1)];
+        for (int32 t = 1; t < threads; t = t + 1) {
+            helpers[t - 1] = new Thread(new Share(lines, t, threads));
+            helpers[t - 1].start();
+        }
+        new Share(lines, 0, threads).run();
+        for (int32 t = 1; t < threads; t = t + 1) {
+            helpers[t - 1].join(); // join: the lines of the helper are visible here
+        }
+        return lines;
+    }
+
     public static void main(String[] args) throws InterruptedException {
         int32 r = args.length > 0 ? Numbers.parseInt32(args[0]) : 1;
-        String[] lines = ["", "", "", ""];
-        AtomicInt64 next = new AtomicInt64(0);
-        int32 nt = threads();
-        Thread[] running = new Thread[(uint64) nt];
-        for (int32 t = 0; t < nt; t = t + 1) {
-            running[t] = new Thread(new Worker(r, next, lines));
-            running[t].start();
+        int32 threads = threads();
+        if (threads > 4) {
+            threads = 4;
         }
-        for (int32 t = 0; t < nt; t = t + 1) {
-            running[t].join();
+        Line[] last = new Line[0];
+        uint64 digits = 0;
+        for (int32 i = 0; i < r; i = i + 1) {
+            last = round(threads);
+            for (Line l : last) {
+                digits = digits + l.digits;
+            }
         }
         StringBuilder out = new StringBuilder();
-        for (uint64 i = 0; i < lines.length; i = i + 1) {
-            out.append(lines[i]).append("\n");
+        for (Line l : last) {
+            out.append(l.text).append('\n');
         }
+        out.append("digits: ").append(digits).append('\n');
         System.out.print(out.toString());
         System.out.flush();
     }

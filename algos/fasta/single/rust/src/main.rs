@@ -1,7 +1,8 @@
-// fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
-// linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
-// search in the cumulative probabilities, the lines of 60 written one by one through a BufWriter
-// of the standard library (default capacity).
+// fasta, single table (SPEC.md, annex A.4): the ALU sequence repeated over 2n nucleotides, then 3n
+// and 5n nucleotides drawn from the IUB and HOMO probabilities. One linear congruential generator
+// (seed 42), stepped once per nucleotide in output order and divided by IM in f64; the nucleotide
+// is the first symbol whose cumulative probability exceeds the draw, found by a linear search. Lines
+// of 60, each written in one write through a BufWriter of the default capacity, on one thread.
 
 use std::io::{self, BufWriter, Write};
 
@@ -52,22 +53,17 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
         cumulative.push(sum);
     }
     out.write_all(header.as_bytes())?;
-    let k = symbols.len();
-    let prefix_symbols = &symbols[..k - 1];
-    let prefix_cumulative = &cumulative[..k - 1];
+    let thresholds = &cumulative[..symbols.len() - 1];
     let mut line = [0u8; LINE + 1];
     while count > 0 {
         let n = count.min(LINE);
         for c in &mut line[..n] {
             let r = rng.next();
-            let mut symbol = symbols[k - 1];
-            for (&candidate, &threshold) in prefix_symbols.iter().zip(prefix_cumulative) {
-                if !(r >= threshold) {
-                    symbol = candidate;
-                    break;
-                }
+            let mut j = 0;
+            while j < thresholds.len() && r >= thresholds[j] {
+                j += 1;
             }
-            *c = symbol;
+            *c = symbols[j];
         }
         line[n] = b'\n';
         out.write_all(&line[..n + 1])?;
@@ -76,50 +72,9 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn random_preserves_linear_selection_edges() {
-        let threshold = Random(42).next();
-        for (symbols, probabilities) in [
-            (&b"abc"[..], &[0.0, f64::NAN, 1.0][..]),
-            (&b"abc"[..], &[0.0, 0.0, 0.0][..]),
-            (&b"abc"[..], &[1.0, 0.0, 0.0][..]),
-            (&b"abc"[..], &[threshold, 1.0, 0.0][..]),
-            (&b"a"[..], &[0.0][..]),
-        ] {
-            let mut actual = Vec::new();
-            let mut rng = Random(42);
-            random(&mut actual, &mut rng, "", symbols, probabilities, 61).unwrap();
-            let mut expected = Vec::new();
-            let mut rng = Random(42);
-            for i in 0..61 {
-                let r = rng.next();
-                let mut sum = 0.0;
-                let mut j = 0;
-                while j < symbols.len() - 1 {
-                    sum += probabilities[j];
-                    if !(r >= sum) {
-                        break;
-                    }
-                    j += 1;
-                }
-                expected.push(symbols[j]);
-                if i == 59 || i == 60 {
-                    expected.push(b'\n');
-                }
-            }
-            assert_eq!(actual, expected);
-        }
-    }
-}
-
 fn main() -> io::Result<()> {
     let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out = BufWriter::new(io::stdout().lock());
     let mut rng = Random(42);
     repeat(&mut out, ">ONE Homo sapiens alu\n", n * 2)?;
     random(&mut out, &mut rng, ">TWO IUB ambiguity codes\n", b"acgtBDHKMNRSVWY",

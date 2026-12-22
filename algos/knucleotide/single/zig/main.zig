@@ -1,40 +1,128 @@
-// k-nucleotide, single-threaded, the plain algorithm of the single-thread table (see
-// single/README.md): sequence THREE read from standard input; for each length k, every k-mer coded
-// on 2 bits per nucleotide in a 64-bit key (a loop of k at every position) and counted in the
-// standard hash table of the language
-// (std.AutoHashMap(u64, u32)).
+// k-nucleotide, single table (SPEC.md, annex A.7), one thread: the sequence THREE is read from
+// standard input, each letter converted once to a code 0-3. For each length k, the key of every
+// k-mer is recomputed at each position by a loop of k (key * 4 + code, 64 bits) and counted in the
+// hash table the annex imposes, written here: open addressing, u64 keys and u32 counts in two
+// arrays, capacity 1024 at first, multiplicative hash, linear probing, doubled when more than half
+// full. Prints the frequencies of the 1-mers and 2-mers, then for each of 5 motifs its count and
+// the number of keys of its table.
 
 const std = @import("std");
 
-const Table = std.AutoHashMap(u64, u32);
+const allocator = std.heap.c_allocator;
 
-fn code(c: u8) u64 {
+/// A slot is empty when its count is 0: every key held has been counted at least once.
+const Table = struct {
+    keys: []u64,
+    counts: []u32,
+    bits: u6,
+    size: usize = 0,
+
+    fn init(bits: u6) !Table {
+        const keys = try allocator.alloc(u64, @as(usize, 1) << bits);
+        const counts = try allocator.alloc(u32, @as(usize, 1) << bits);
+        @memset(counts, 0);
+        return .{ .keys = keys, .counts = counts, .bits = bits };
+    }
+
+    fn deinit(t: *Table) void {
+        allocator.free(t.keys);
+        allocator.free(t.counts);
+    }
+
+    fn slot(t: *const Table, key: u64) usize {
+        return @intCast((key *% 0x9E3779B97F4A7C15) >> @intCast(64 - @as(u7, t.bits)));
+    }
+
+    fn add(t: *Table, key: u64, n: u32) std.mem.Allocator.Error!void {
+        const mask = t.counts.len - 1;
+        var i = t.slot(key);
+        while (t.counts[i] != 0) : (i = (i + 1) & mask) {
+            if (t.keys[i] == key) {
+                t.counts[i] += n;
+                return;
+            }
+        }
+        t.keys[i] = key;
+        t.counts[i] = n;
+        t.size += 1;
+        if (t.size * 2 > mask + 1) { // more than half full: double, reinsert every entry in slot order
+            var old = t.*;
+            t.* = try Table.init(old.bits + 1);
+            for (old.keys, old.counts) |k, c| {
+                if (c != 0) try t.add(k, c);
+            }
+            old.deinit();
+        }
+    }
+
+    fn get(t: *const Table, key: u64) u32 {
+        const mask = t.counts.len - 1;
+        var i = t.slot(key);
+        while (t.counts[i] != 0) : (i = (i + 1) & mask) {
+            if (t.keys[i] == key) return t.counts[i];
+        }
+        return 0;
+    }
+};
+
+fn code(c: u8) u8 {
     return switch (c) {
-        'A' => 0,
-        'C' => 1,
-        'G' => 2,
-        else => 3,
+        'A', 'a' => 0,
+        'C', 'c' => 1,
+        'G', 'g' => 2,
+        'T', 't' => 3,
+        else => std.debug.panic("not a nucleotide: {c}", .{c}),
     };
 }
 
 fn count(seq: []const u8, k: usize, first: usize, last: usize, table: *Table) !void {
     for (first..last) |i| {
         var key: u64 = 0;
-        for (0..k) |j| key = key * 4 + code(seq[i + j]);
-        const entry = try table.getOrPut(key);
-        if (!entry.found_existing) entry.value_ptr.* = 0;
-        entry.value_ptr.* += 1;
+        for (seq[i .. i + k]) |c| key = key * 4 + c;
+        try table.add(key, 1);
     }
 }
 
 fn tableOf(seq: []const u8, k: usize) !Table {
-    var table = Table.init(std.heap.c_allocator);
-    if (seq.len >= k) try count(seq, k, 0, seq.len - k + 1, &table);
+    var table = try Table.init(10);
+    try count(seq, k, 0, (seq.len + 1) -| k, &table);
     return table;
+}
+
+/// Writes x (>= 0) with 3 decimals, rounded to nearest from its exact binary value, ties to even,
+/// as printf of the glibc (SPEC.md, section 4, point 7). {d:.3} would round the shortest decimal
+/// text of x half up instead, a double rounding: 1.0005 (1.000499...) would print 1.001.
+fn writeFixed3(out: *std.Io.Writer, x: f64) !void {
+    const bits: u64 = @bitCast(x);
+    const biased: u32 = @intCast(bits >> 52);
+    const fraction: u128 = bits & ((1 << 52) - 1);
+    const m = if (biased == 0) fraction else fraction | (1 << 52); // x = m * 2^-s exactly
+    const s: u32 = 1075 - @max(biased, 1);
+    const scaled = m * 1000;
+    var q: u128 = 0; // x * 1000, rounded
+    if (s < 128) {
+        const shift: u7 = @intCast(s);
+        q = scaled >> shift;
+        const r = scaled - (q << shift);
+        const half = @as(u128, 1) << (shift - 1);
+        if (r > half or (r == half and q % 2 == 1)) q += 1;
+    }
+    try out.print("{d}.{d:0>3}", .{ q / 1000, q % 1000 });
+}
+
+test writeFixed3 {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    for ([_]f64{ 0.0625, 2.1875, 0.0005, 1.0005, 99.9995, 100.0 }) |x| {
+        try writeFixed3(&w, x);
+        try w.writeByte(' ');
+    }
+    try std.testing.expectEqualStrings("0.062 2.188 0.001 1.000 99.999 100.000 ", w.buffered());
 }
 
 const Entry = struct { key: u64, count: u32 };
 
+/// By count, decreasing, then by key, increasing (the alphabetical order of the k-mers).
 fn before(_: void, a: Entry, b: Entry) bool {
     if (a.count != b.count) return a.count > b.count;
     return a.key < b.key;
@@ -43,18 +131,25 @@ fn before(_: void, a: Entry, b: Entry) bool {
 fn frequencies(out: *std.Io.Writer, seq: []const u8, k: usize) !void {
     var table = try tableOf(seq, k);
     defer table.deinit();
-    var entries: std.ArrayList(Entry) = .empty;
-    defer entries.deinit(std.heap.c_allocator);
-    var it = table.iterator();
-    while (it.next()) |e| try entries.append(std.heap.c_allocator, .{ .key = e.key_ptr.*, .count = e.value_ptr.* });
-    std.mem.sort(Entry, entries.items, {}, before);
-    const total: f64 = @floatFromInt(seq.len - k + 1);
-    for (entries.items) |e| {
-        var text: [32]u8 = undefined;
-        for (0..k) |j| text[j] = "ACGT"[@intCast((e.key >> @intCast(2 * (k - 1 - j))) & 3)];
-        try out.print("{s} {d:.3}\n", .{ text[0..k], 100.0 * @as(f64, @floatFromInt(e.count)) / total });
+    const entries = try allocator.alloc(Entry, table.size);
+    defer allocator.free(entries);
+    var n: usize = 0;
+    for (table.keys, table.counts) |key, c| {
+        if (c != 0) {
+            entries[n] = .{ .key = key, .count = c };
+            n += 1;
+        }
     }
-    try out.writeAll("\n");
+    std.mem.sort(Entry, entries, {}, before);
+    const total: f64 = @floatFromInt((seq.len + 1) -| k);
+    for (entries) |e| {
+        var text: [32]u8 = undefined;
+        for (text[0..k], 0..) |*ch, j| ch.* = "ACGT"[@intCast((e.key >> @intCast(2 * (k - 1 - j))) & 3)];
+        try out.print("{s} ", .{text[0..k]});
+        try writeFixed3(out, 100.0 * @as(f64, @floatFromInt(e.count)) / total);
+        try out.writeByte('\n');
+    }
+    try out.writeByte('\n');
 }
 
 fn occurrences(out: *std.Io.Writer, seq: []const u8, motif: []const u8) !void {
@@ -62,14 +157,12 @@ fn occurrences(out: *std.Io.Writer, seq: []const u8, motif: []const u8) !void {
     defer table.deinit();
     var key: u64 = 0;
     for (motif) |c| key = key * 4 + code(c);
-    try out.print("{d}\t{s}\n", .{ table.get(key) orelse 0, motif });
+    try out.print("{d}\t{s}\t{d}\n", .{ table.get(key), motif, table.size });
 }
 
-pub fn main(init: std.process.Init) !void {
-    var stdin_buffer: [1 << 16]u8 = undefined;
-    var stdin_reader = std.Io.File.stdin().readerStreaming(init.io, &stdin_buffer);
-    const input = try stdin_reader.interface.allocRemaining(std.heap.c_allocator, .unlimited);
-    const seq = try std.heap.c_allocator.alloc(u8, input.len);
+/// The lines after the one that starts with ">THREE", up to the next '>' line, as codes 0-3.
+fn readSequence(input: []const u8) ![]u8 {
+    const seq = try allocator.alloc(u8, input.len);
     var len: usize = 0;
     var inside = false;
     var lines = std.mem.splitScalar(u8, input, '\n');
@@ -79,16 +172,25 @@ pub fn main(init: std.process.Init) !void {
             inside = std.mem.startsWith(u8, line, ">THREE");
         } else if (inside) {
             for (line) |c| {
-                seq[len] = std.ascii.toUpper(c);
+                seq[len] = code(c);
                 len += 1;
             }
         }
     }
+    return seq[0..len];
+}
+
+pub fn main(init: std.process.Init) !void {
+    var stdin_buffer: [1 << 16]u8 = undefined;
+    var stdin_reader = std.Io.File.stdin().readerStreaming(init.io, &stdin_buffer);
+    const seq = try readSequence(try stdin_reader.interface.allocRemaining(allocator, .unlimited));
     var stdout_buffer: [1 << 16]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
     const out = &stdout_writer.interface;
-    try frequencies(out, seq[0..len], 1);
-    try frequencies(out, seq[0..len], 2);
-    for ([_][]const u8{ "GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT" }) |motif| try occurrences(out, seq[0..len], motif);
+    try frequencies(out, seq, 1);
+    try frequencies(out, seq, 2);
+    for ([_][]const u8{ "GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT" }) |motif| {
+        try occurrences(out, seq, motif);
+    }
     try out.flush();
 }

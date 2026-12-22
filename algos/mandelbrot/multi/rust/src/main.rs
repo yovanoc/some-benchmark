@@ -1,6 +1,9 @@
-// mandelbrot, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm on BENCH_CPU blocks of contiguous rows, one std::thread per block
-// (thread::scope), the image kept in memory and written once all the threads are joined.
+// mandelbrot, langage pur, multi (SPEC.md, annex A.8): the single algorithm (each pixel iterated on
+// its own in scalar 64-bit floating point, at most 50 iterations, escape test after each one, 8
+// pixels per byte) with the rows split into T = BENCH_CPU (default: the logical processors) static
+// contiguous blocks: thread t (std::thread::scope, created once then joined) computes rows n*t/T to
+// n*(t+1)/T - 1 straight into the image kept in memory, which the main thread then writes at once
+// after the header.
 
 use std::io::{self, Write};
 use std::thread;
@@ -52,8 +55,7 @@ fn main() -> io::Result<()> {
             first = last;
         }
     });
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let mut out = io::stdout().lock();
     write!(out, "P4\n{} {}\n", n, n)?;
     out.write_all(&image)?;
     out.flush()

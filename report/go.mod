@@ -2,7 +2,10 @@ module somebenchmark/report
 
 go 1.27
 
-require github.com/chromedp/chromedp v0.24.8
+require (
+	github.com/chromedp/chromedp v0.24.8
+	github.com/yuin/goldmark v1.8.8
+)
 
 require (
 	github.com/chromedp/cdproto v0.161.4 // indirect

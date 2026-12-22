@@ -1,18 +1,18 @@
+// fasta, multi table (SPEC.md, annex A.4): the single's algorithm by blocks of 16384 lines of 60.
+// For each block of a random sequence, the main thread steps the generator once per nucleotide, in
+// order; then T = BENCH_CPU Threads, created then joined for the block, each take a contiguous run
+// of its lines [L*t/T, L*(t+1)/T) and choose their nucleotides by the single's linear search, each
+// line at byte 61*l of the block followed by '\n'; then the main thread writes the block at once
+// through System.out. The ALU repeat stays on the main thread, line by line, as in the single.
+
 import tenor.math.Numbers;
 
-/**
- * fasta, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md): the
- * single-thread algorithm by blocks of 1024 lines; for each block the main thread steps the linear
- * congruential generator once per nucleotide, BENCH_CPU threads (contiguous runs of lines, created
- * then joined for every block) choose the nucleotides by the linear search of the single program,
- * then the main thread writes the block.
- */
 public class Fasta {
     static final uint32 IM = 139968;
     static final uint32 IA = 3877;
     static final uint32 IC = 29573;
     static final int32 LINE = 60;
-    static final int32 BLOCK_LINES = 1024;
+    static final int32 BLOCK_LINES = 16384;
     static uint32 seed = 42;
 
     static final String ALU =

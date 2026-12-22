@@ -1,11 +1,13 @@
-// spectral-norm, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, each matrix-vector product split into BENCH_CPU blocks of
-// contiguous rows, one std::thread per block, created then joined (thread::scope) for every product.
+// spectral-norm, multi table (SPEC.md, annex A.13): the single's algorithm (A(i, j) divided for each
+// element, one scalar sum per row in the order j = 0 … n-1), with each of the 40 matrix-vector
+// products split into T = BENCH_CPU blocks of contiguous rows [n*t/T, n*(t+1)/T), one std thread per
+// block, created then joined for every product (thread::scope). The dot products and the output are
+// computed on the main thread as in the single, so the result does not depend on T.
 
 use std::thread;
 
 fn a(i: usize, j: usize) -> f64 {
-    1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as f64
+    1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as i64 as f64 // signed: one cvtsi2sd on x86-64-v1, as C int; usize→f64 takes several
 }
 
 fn threads() -> usize {
@@ -43,12 +45,12 @@ fn main() {
     let nt = threads();
     let mut u = vec![1.0; n];
     let mut v = vec![0.0; n];
-    let mut t = vec![0.0; n];
+    let mut tmp = vec![0.0; n];
     for _ in 0..10 {
-        product(nt, &u, &mut t, false);
-        product(nt, &t, &mut v, true);
-        product(nt, &v, &mut t, false);
-        product(nt, &t, &mut u, true);
+        product(nt, &u, &mut tmp, false);
+        product(nt, &tmp, &mut v, true);
+        product(nt, &v, &mut tmp, false);
+        product(nt, &tmp, &mut u, true);
     }
     let (mut vbv, mut vv) = (0.0, 0.0);
     for i in 0..n {

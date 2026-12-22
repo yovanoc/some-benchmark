@@ -1,0 +1,10 @@
+[package]
+name = "regexredux-rust-eco-single"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.84"
+resolver = "3"
+
+[dependencies]
+regex = "=1.11.1"

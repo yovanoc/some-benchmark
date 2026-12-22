@@ -1,0 +1,90 @@
+{
+ "csharp": {
+  "lang": 96.4,
+  "foreign": 4.1,
+  "kernel": 0.6,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 3.8,
+   "libc": 0.3
+  }
+ },
+ "csharp-eco": {
+  "lang": 96.3,
+  "foreign": 4.4,
+  "kernel": 0.8,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 4,
+   "libc": 0.4
+  }
+ },
+ "go": {
+  "lang": 98.5,
+  "foreign": 0,
+  "kernel": 1.4,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "go-eco": {
+  "lang": 98.4,
+  "foreign": 0,
+  "kernel": 1.6,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "java": {
+  "lang": 98,
+  "foreign": 3.9,
+  "kernel": 0.2,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 3.8,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "java-eco": {
+  "lang": 98.2,
+  "foreign": 4,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 3.9,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "rust-eco": {
+  "lang": 99.7,
+  "foreign": 0.1,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "tenor": {
+  "lang": 99.7,
+  "foreign": 0.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "tenor-eco": {
+  "lang": 99.7,
+  "foreign": 0.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ }
+}

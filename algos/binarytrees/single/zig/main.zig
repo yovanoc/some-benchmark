@@ -1,7 +1,9 @@
-// binary-trees, single-threaded, the plain algorithm shared by every program of the single-thread
-// table (see single/README.md): each node is allocated with std.heap.c_allocator (the C malloc, as the C
-// and Rust programs) and each tree is freed node by node, no pool and no arena. The compatibility
-// block at the end ports the I/O and arguments to the std.Io API of Zig 0.17.
+// binarytrees, single table (SPEC.md, annex A.2), on one thread. Perfect binary trees whose nodes
+// hold their two children and nothing else, one std.heap.c_allocator allocation (the C malloc) per
+// node, the node allocated before its children, left then right. check counts the nodes
+// recursively; each tree is freed node by node (destroy) as soon as it is checked. A stretch tree of
+// depth maxD + 1, then a long-lived tree of depth maxD kept to the end, then 2^(maxD - d + minD)
+// trees of each depth d = minD, minD + 2, ..., maxD.
 
 const std = @import("std");
 
@@ -12,91 +14,60 @@ const Node = struct {
     right: ?*Node,
 };
 
-fn make(depth: i32) !*Node {
+fn make(d: i32) !*Node {
     const n = try allocator.create(Node);
-    if (depth > 0) {
-        n.left = try make(depth - 1);
-        n.right = try make(depth - 1);
+    if (d > 0) {
+        n.left = try make(d - 1);
+        n.right = try make(d - 1);
     } else {
-        n.left = null;
-        n.right = null;
+        n.* = .{ .left = null, .right = null };
     }
     return n;
 }
 
 fn check(n: *const Node) i64 {
-    if (n.left) |l| return 1 + check(l) + check(n.right.?);
-    return 1;
+    const left = n.left orelse return 1;
+    return 1 + check(left) + check(n.right.?);
 }
 
 fn free(n: *Node) void {
-    if (n.left) |l| {
-        free(l);
+    if (n.left) |left| {
+        free(left);
         free(n.right.?);
     }
     allocator.destroy(n);
 }
 
-fn originalMain() !void {
-    const stdout = compatStdout();
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: i32 = if (arg_it.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n: i32 = if (args.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
     const min_depth: i32 = 4;
-    const max_depth: i32 = if (n < min_depth + 2) min_depth + 2 else n;
+    const max_depth = @max(min_depth + 2, n);
     const stretch = max_depth + 1;
-    const s = try make(stretch);
-    try stdout.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, check(s) });
-    free(s);
+
+    var stdout_buffer: [1 << 16]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
+    const out = &stdout_writer.interface;
+
+    const t = try make(stretch);
+    try out.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, check(t) });
+    free(t);
+
     const long_lived = try make(max_depth);
     var d = min_depth;
     while (d <= max_depth) : (d += 2) {
-        const iterations = @as(i64, 1) << @intCast(max_depth - d + min_depth);
+        const it = @as(i64, 1) << @intCast(max_depth - d + min_depth);
         var c: i64 = 0;
         var i: i64 = 0;
-        while (i < iterations) : (i += 1) {
-            const t = try make(d);
-            c += check(t);
-            free(t);
+        while (i < it) : (i += 1) {
+            const tree = try make(d);
+            c += check(tree);
+            free(tree);
         }
-        try stdout.print("{d}\t trees of depth {d}\t check: {d}\n", .{ iterations, d, c });
+        try out.print("{d}\t trees of depth {d}\t check: {d}\n", .{ it, d, c });
     }
-    try stdout.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, check(long_lived) });
+    try out.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, check(long_lived) });
     free(long_lived);
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    try out.flush();
 }

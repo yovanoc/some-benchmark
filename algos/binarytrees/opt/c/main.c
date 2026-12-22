@@ -1,84 +1,119 @@
-/* binary-trees, optimized table (see algos/OPT.md): the single-thread algorithm, with
- * - the trees of every depth spread over BENCH_CPU OpenMP threads in dynamic chunks;
- * - the nodes of each tree allocated in an obstack of the glibc (one per thread), freed as a
- *   whole once the tree is checked (obstack_free back to its first node). */
+/* binarytrees, opt table (SPEC.md §5.4): the single's algorithm and trees (nodes holding their two
+ * children and nothing else, the node allocated before its children, left then right, each tree
+ * freed as soon as it is checked), with two families:
+ * - 1, parallelism: T POSIX threads, the main thread among them, take tasks one by one from an
+ *   atomic counter: the stretch tree, then blocks of about it / 8T trees of each depth, deepest
+ *   first. The main thread first makes and checks the long-lived tree, kept to the end.
+ * - 7, arenas: each thread allocates its nodes in its own obstack of the glibc, whose first chunk
+ *   holds a stretch tree, and frees each tree at once, obstack_free back to its root; the long-lived
+ *   tree stays at the bottom of the main thread's obstack. The chunks are given back at exit.
+ * T = BENCH_CPU, else the number of logical processors. */
 #include <obstack.h>
-#include <omp.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
+typedef struct Node {
+    struct Node *left, *right;
+} Node;
+
 #define obstack_chunk_alloc malloc
 #define obstack_chunk_free free
 
-typedef struct Node { struct Node *l, *r; } Node;
-
 static Node *make(struct obstack *ob, int d) {
     Node *n = obstack_alloc(ob, sizeof *n);
-    if (d > 0) { n->l = make(ob, d - 1); n->r = make(ob, d - 1); } else { n->l = n->r = NULL; }
+    if (d > 0) {
+        n->left = make(ob, d - 1);
+        n->right = make(ob, d - 1);
+    } else {
+        n->left = n->right = NULL;
+    }
     return n;
 }
-static long check(const Node *n) { return 1 + (n->l ? check(n->l) + check(n->r) : 0); }
 
-static int threads(void) {
-    const char *e = getenv("BENCH_CPU");
-    int t = e ? atoi(e) : 0;
-    return t > 0 ? t : (int)sysconf(_SC_NPROCESSORS_ONLN);
+static long check(const Node *n) {
+    return n->left ? 1 + check(n->left) + check(n->right) : 1;
+}
+
+typedef struct {
+    int d;
+    long count;
+    int slot; /* 0: the stretch tree; 1 + k: the trees of depth minD + 2k */
+} Task;
+
+static Task *tasks;
+static long ntasks, chunk;
+static atomic_long next, *sums;
+
+static void work(struct obstack *ob) {
+    long i;
+    while ((i = atomic_fetch_add_explicit(&next, 1, memory_order_relaxed)) < ntasks) {
+        long c = 0;
+        for (long j = 0; j < tasks[i].count; j++) {
+            Node *t = make(ob, tasks[i].d);
+            c += check(t);
+            obstack_free(ob, t);
+        }
+        atomic_fetch_add_explicit(&sums[tasks[i].slot], c, memory_order_relaxed);
+    }
+}
+
+static void *worker(void *unused) {
+    struct obstack ob;
+    obstack_begin(&ob, chunk);
+    work(&ob);
+    return unused;
+}
+
+static void add(int d, long count, int slot) {
+    tasks = realloc(tasks, (ntasks + 1) * sizeof *tasks);
+    tasks[ntasks++] = (Task){d, count, slot};
 }
 
 int main(int argc, char **argv) {
-    int n = argc > 1 ? atoi(argv[1]) : 21, minD = 4, maxD = n < minD + 2 ? minD + 2 : n, stretch = maxD + 1;
-    int nt = threads(), nd = (maxD - minD) / 2 + 1;
-    struct obstack main_ob;
-    obstack_init(&main_ob);
-    obstack_chunk_size(&main_ob) = 1 << 20;
-    Node *s = make(&main_ob, stretch);
-    printf("stretch tree of depth %d\t check: %ld\n", stretch, check(s));
-    obstack_free(&main_ob, s);
-    Node *ll = make(&main_ob, maxD);
-    /* Chunks of trees of every depth, handed out dynamically. */
-    long nchunks = 0;
-    long *cdepth = NULL, *ccount = NULL;
-    for (int k = 0; k < nd; k++) {
+    int n = argc > 1 ? atoi(argv[1]) : 21;
+    const char *cpu = getenv("BENCH_CPU");
+    long nt = cpu ? atol(cpu) : 0;
+    if (nt <= 0) nt = sysconf(_SC_NPROCESSORS_ONLN);
+    int minD = 4, maxD = n > minD + 2 ? n : minD + 2, stretch = maxD + 1, nd = (maxD - minD) / 2 + 1;
+
+    add(stretch, 1, 0);
+    for (int k = nd - 1; k >= 0; k--) {
         int d = minD + 2 * k;
-        long it = 1L << (maxD - d + minD), cs = it / (8L * nt);
-        if (cs < 1) cs = 1;
-        for (long done = 0; done < it; done += cs) {
-            cdepth = realloc(cdepth, (nchunks + 1) * sizeof *cdepth);
-            ccount = realloc(ccount, (nchunks + 1) * sizeof *ccount);
-            cdepth[nchunks] = k;
-            ccount[nchunks] = it - done < cs ? it - done : cs;
-            nchunks++;
+        long it = 1L << (maxD - d + minD), size = it / (8 * nt) > 0 ? it / (8 * nt) : 1;
+        for (long done = 0; done < it; done += size) add(d, it - done < size ? it - done : size, 1 + k);
+    }
+    sums = calloc(1 + nd, sizeof *sums);
+    /* Room for a stretch tree, or for the long-lived tree and one more, in the first chunk; at
+     * most 1 GiB, as glibc's obstack sizes are ints (bigger trees take several chunks). */
+    chunk = (2L << stretch) * sizeof(Node);
+    if (chunk > 1L << 30) chunk = 1L << 30;
+
+    pthread_t *threads = malloc(nt * sizeof *threads);
+    for (long k = 1; k < nt; k++) {
+        if (pthread_create(&threads[k], NULL, worker, NULL) != 0) {
+            fputs("pthread_create failed\n", stderr);
+            return 1;
         }
     }
-    long checks[nd];
-    for (int k = 0; k < nd; k++) checks[k] = 0;
-    #pragma omp parallel num_threads(nt)
-    {
-        struct obstack ob;
-        obstack_init(&ob);
-        obstack_chunk_size(&ob) = 1 << 20;
-        long local[nd];
-        for (int k = 0; k < nd; k++) local[k] = 0;
-        #pragma omp for schedule(dynamic, 1)
-        for (long i = 0; i < nchunks; i++) {
-            int d = minD + 2 * (int)cdepth[i];
-            for (long j = 0; j < ccount[i]; j++) {
-                Node *t = make(&ob, d);
-                local[cdepth[i]] += check(t);
-                obstack_free(&ob, t);
-            }
-        }
-        #pragma omp critical
-        for (int k = 0; k < nd; k++) checks[k] += local[k];
-        obstack_free(&ob, NULL);
-    }
+    struct obstack ob;
+    obstack_begin(&ob, chunk);
+    Node *longLived = make(&ob, maxD);
+    long longLivedCheck = check(longLived);
+    work(&ob);
+    for (long k = 1; k < nt; k++) pthread_join(threads[k], NULL);
+
+    printf("stretch tree of depth %d\t check: %ld\n", stretch, atomic_load(&sums[0]));
     for (int k = 0; k < nd; k++) {
         int d = minD + 2 * k;
-        printf("%ld\t trees of depth %d\t check: %ld\n", 1L << (maxD - d + minD), d, checks[k]);
+        printf("%ld\t trees of depth %d\t check: %ld\n", 1L << (maxD - d + minD), d, atomic_load(&sums[1 + k]));
     }
-    printf("long lived tree of depth %d\t check: %ld\n", maxD, check(ll));
-    obstack_free(&main_ob, NULL);
-    free(cdepth); free(ccount);
+    printf("long lived tree of depth %d\t check: %ld\n", maxD, longLivedCheck);
+    obstack_free(&ob, longLived);
+    free(threads);
+    free(sums);
+    free(tasks);
     return 0;
 }

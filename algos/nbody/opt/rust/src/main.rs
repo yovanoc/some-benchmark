@@ -1,13 +1,19 @@
-// n-body, optimized table (see algos/OPT.md): the program of the single-thread table, since no
-// feature of the optimized table applies to this sequential computation; as there (see
-// single/README.md): five bodies, each a record of seven 64-bit floats, advanced by the pair loop i
-// < j with one square root per pair (no vectors, no approximate reciprocal square root).
+// nbody, opt table (SPEC.md §5.4): a copy of the single program (rust-single), as §5.4 allows when no
+// family gains 3 %; the trials and their measurements are in JOURNAL.md. Each step needs the one
+// before and has only ten pairs, too little to share between threads (family 1); the bodies are
+// already structs in an array, and a structure of arrays was 73 % slower in Rust (family 3);
+// advance is already inlined and its bodies already a &mut borrow (families 4 and 5).
+//
+// As in the single: five bodies (the Sun, Jupiter, Saturn, Uranus, Neptune), each a struct of seven
+// 64-bit floats in an array. The Sun gets the opposite of the total momentum, then n steps of 0.01:
+// the pair loop i < j with one square root per pair updates the velocities, then every position
+// moves. The energy is printed with 9 decimals before and after. Every sum and product is grouped
+// as in the annex.
 
 const PI: f64 = 3.141592653589793;
 const SOLAR_MASS: f64 = 4.0 * PI * PI;
 const DAYS_PER_YEAR: f64 = 365.24;
 
-#[derive(Clone, Copy)]
 struct Body {
     x: f64,
     y: f64,
@@ -28,15 +34,15 @@ fn advance(bodies: &mut [Body; 5], dt: f64) {
             let dx = bodies[i].x - bodies[j].x;
             let dy = bodies[i].y - bodies[j].y;
             let dz = bodies[i].z - bodies[j].z;
-            let d2 = dx * dx + dy * dy + dz * dz;
+            let d2 = (dx * dx + dy * dy) + dz * dz;
             let mag = dt / (d2 * d2.sqrt());
             let (mi, mj) = (bodies[i].mass, bodies[j].mass);
-            bodies[i].vx -= dx * mj * mag;
-            bodies[i].vy -= dy * mj * mag;
-            bodies[i].vz -= dz * mj * mag;
-            bodies[j].vx += dx * mi * mag;
-            bodies[j].vy += dy * mi * mag;
-            bodies[j].vz += dz * mi * mag;
+            bodies[i].vx -= (dx * mj) * mag;
+            bodies[i].vy -= (dy * mj) * mag;
+            bodies[i].vz -= (dz * mj) * mag;
+            bodies[j].vx += (dx * mi) * mag;
+            bodies[j].vy += (dy * mi) * mag;
+            bodies[j].vz += (dz * mi) * mag;
         }
     }
     for b in bodies.iter_mut() {
@@ -50,19 +56,19 @@ fn energy(bodies: &[Body; 5]) -> f64 {
     let mut e = 0.0;
     for i in 0..5 {
         let b = &bodies[i];
-        e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
+        e += (0.5 * b.mass) * ((b.vx * b.vx + b.vy * b.vy) + b.vz * b.vz);
         for j in i + 1..5 {
             let dx = b.x - bodies[j].x;
             let dy = b.y - bodies[j].y;
             let dz = b.z - bodies[j].z;
-            e -= b.mass * bodies[j].mass / (dx * dx + dy * dy + dz * dz).sqrt();
+            e -= (b.mass * bodies[j].mass) / ((dx * dx + dy * dy) + dz * dz).sqrt();
         }
     }
     e
 }
 
 fn main() {
-    let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let n: u64 = std::env::args().nth(1).map_or(1000, |a| a.parse().expect("n: an integer"));
     let mut bodies = [
         Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR_MASS },
         planet(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01, 1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),

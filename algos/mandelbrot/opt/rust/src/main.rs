@@ -1,9 +1,13 @@
-// mandelbrot, optimized table (see algos/OPT.md), the multi-thread algorithm: the single-thread
-// algorithm on blocks of contiguous rows (64 per thread) taken dynamically by BENCH_CPU
-// std::threads (thread::scope) from a shared iterator behind a Mutex (thread::scope), the image
-// kept in memory and written once all the threads are joined.
+// mandelbrot, langage pur, opt (SPEC.md, annex A.8 and §5.4): the single algorithm (each pixel
+// iterated on its own in scalar 64-bit floating point, at most 50 iterations, escape test after
+// each one, 8 pixels per byte) on standard threads with a dynamic split (§5.4, family 1): the
+// image, kept in memory, is cut into about 64 * T blocks of contiguous rows, and T = BENCH_CPU
+// threads (default: the logical processors; std::thread::scope) take them one at a time, so the
+// heavy rows across the middle of the set are shared out instead of falling to the middle blocks
+// of the multi's static split. The main thread then writes the image row by row through the
+// standard BufWriter (default capacity), as the single does.
 
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::sync::Mutex;
 use std::thread;
 
@@ -43,6 +47,7 @@ fn main() -> io::Result<()> {
     let nt = threads();
     let mut image = vec![0u8; row_bytes * n];
     let block_rows = n.div_ceil(64 * nt).max(1);
+    // Safe Rust hands out disjoint &mut blocks through a shared iterator: one lock per block.
     let blocks = Mutex::new(image.chunks_mut(block_rows * row_bytes).enumerate());
     thread::scope(|scope| {
         for _ in 0..nt {
@@ -53,9 +58,10 @@ fn main() -> io::Result<()> {
             });
         }
     });
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let mut out = BufWriter::new(io::stdout().lock());
     write!(out, "P4\n{} {}\n", n, n)?;
-    out.write_all(&image)?;
+    for row in image.chunks(row_bytes) {
+        out.write_all(row)?;
+    }
     out.flush()
 }

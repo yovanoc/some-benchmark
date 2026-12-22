@@ -1,0 +1,53 @@
+// pidigits, écosystème eco-single (SPEC.md, annex A.10): Gibbons' spigot on the standard
+// multiprecision integers of the language, tenor.math.BigInteger. For each term k:
+// acc = (acc + 2 * num) * (2k + 1), den = den * (2k + 1), num = num * k, each product by a small
+// integer through BigInteger.multiply(int64); when num <= acc, d3 = (3 * num + acc) / den and
+// d4 = (4 * num + acc) / den; when they agree, d3 is the next digit, written through System.out
+// (10 a line, then a tab and the count) and taken out: acc = (acc - d3 * den) * 10, num = num * 10.
+
+import tenor.math.BigInteger;
+import tenor.math.Numbers;
+
+public class PiDigits {
+    public static void main(String[] args) {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 27;
+        BigInteger num = BigInteger.ONE;
+        BigInteger acc = BigInteger.ZERO;
+        BigInteger den = BigInteger.ONE;
+        int64 k = 0;
+        int32 i = 0;
+        uint8[] digitByte = new uint8[1];
+        while (i < n) {
+            k = k + 1;
+            int64 k2 = 2 * k + 1;
+            acc = acc.add(num.multiply(2)).multiply(k2);
+            den = den.multiply(k2);
+            num = num.multiply(k);
+            if (num.compareTo(acc) > 0) {
+                continue;
+            }
+            BigInteger d3 = num.multiply(3).add(acc).divide(den);
+            BigInteger d4 = num.multiply(4).add(acc).divide(den);
+            if (d3.compareTo(d4) != 0) {
+                continue;
+            }
+            int32 digit = d3.toInt32Exact();
+            digitByte[0] = (uint8) (48 + digit);
+            System.out.write(digitByte, 0, 1);
+            i = i + 1;
+            if (i % 10 == 0) {
+                System.out.print("\t:" + i + "\n");
+            }
+            acc = acc.subtract(den.multiply(d3)).multiply(10);
+            num = num.multiply(10);
+        }
+        if (i % 10 != 0) { // pad the last line to 10 characters
+            StringBuilder pad = new StringBuilder();
+            for (int32 p = i % 10; p < 10; p = p + 1) {
+                pad.append(' ');
+            }
+            System.out.print(pad.toString() + "\t:" + i + "\n");
+        }
+        System.out.flush();
+    }
+}

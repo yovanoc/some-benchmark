@@ -1,6 +1,13 @@
-import tenor.math.Numbers;
+// spectral-norm, single table (SPEC.md, annex A.13), one thread: 10 rounds of v = AᵗA·u, u = AᵗA·v,
+// with A(i, j) = 1 / ((i+j)(i+j+1)/2 + i + 1), the denominator computed in integers then divided
+// for each element (no cached matrix, no approximate reciprocal), and one scalar sum per row in the
+// order j = 0 … n-1; then sqrt(u·v / v·v), each dot product a single sum in index order, printed
+// with 9 decimals.
 
-/** Benchmarks Game spectral-norm, single-threaded. */
+import tenor.math.BigDecimal;
+import tenor.math.Numbers;
+import tenor.math.RoundingMode;
+
 public class SpectralNorm {
     static fp64 a(int32 i, int32 j) {
         return 1.0 / (fp64) ((i + j) * (i + j + 1) / 2 + i + 1);
@@ -31,6 +38,13 @@ public class SpectralNorm {
         atv(n, tmp, out);
     }
 
+    // x with 9 decimals, rounded half to even from its exact binary value; a negative value keeps
+    // its sign when it rounds to zero, as with printf (SPEC.md §4.7).
+    static String format(fp64 x) {
+        String s = BigDecimal.fromExact(x).setScale(9, RoundingMode.HALF_EVEN).toPlainString();
+        return (x < 0.0 or 1.0 / x < 0.0) and (not s.startsWith("-")) ? "-" + s : s;
+    }
+
     public static void main(String[] args) {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 5500;
         fp64[] u = new fp64[(uint64) n];
@@ -49,6 +63,6 @@ public class SpectralNorm {
             vbv = vbv + u[i] * v[i];
             vv = vv + v[i] * v[i];
         }
-        System.out.println(Fixed.nine(Math.sqrt(vbv / vv)));
+        System.out.println(format(Math.sqrt(vbv / vv)));
     }
 }

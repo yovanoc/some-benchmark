@@ -1,8 +1,9 @@
-// binary-trees, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, the trees of each depth shared between BENCH_CPU std.Threads
-// (contiguous blocks) for every depth; each node allocated with std.heap.c_allocator (the C
-// malloc, thread-safe) and freed node by node. The compatibility block at the end ports the I/O
-// and arguments to the std.Io API of Zig 0.17.
+// binarytrees, multi table (SPEC.md, annex A.2): the single's algorithm and trees (one
+// std.heap.c_allocator allocation per node, the node before its children, each tree freed node by
+// node as soon as it is checked). The stretch tree and the long-lived tree are made on the main
+// thread; the 2^(maxD - d + minD) trees of each depth are split into T contiguous static blocks,
+// thread t making it*(t+1)/T - it*t/T of them, on T std.Thread created then joined at every depth.
+// T = BENCH_CPU, else the number of logical processors.
 
 const std = @import("std");
 
@@ -13,117 +14,86 @@ const Node = struct {
     right: ?*Node,
 };
 
-fn make(depth: i32) !*Node {
+fn make(d: i32) !*Node {
     const n = try allocator.create(Node);
-    if (depth > 0) {
-        n.left = try make(depth - 1);
-        n.right = try make(depth - 1);
+    if (d > 0) {
+        n.left = try make(d - 1);
+        n.right = try make(d - 1);
     } else {
-        n.left = null;
-        n.right = null;
+        n.* = .{ .left = null, .right = null };
     }
     return n;
 }
 
 fn check(n: *const Node) i64 {
-    if (n.left) |l| return 1 + check(l) + check(n.right.?);
-    return 1;
+    const left = n.left orelse return 1;
+    return 1 + check(left) + check(n.right.?);
 }
 
 fn free(n: *Node) void {
-    if (n.left) |l| {
-        free(l);
+    if (n.left) |left| {
+        free(left);
         free(n.right.?);
     }
     allocator.destroy(n);
 }
 
-fn trees(depth: i32, count: i64, out: *i64) void {
+fn trees(d: i32, count: i64, sum: *i64) void {
     var c: i64 = 0;
     var i: i64 = 0;
     while (i < count) : (i += 1) {
-        const t = make(depth) catch @panic("out of memory");
+        const t = make(d) catch @panic("out of memory");
         c += check(t);
         free(t);
     }
-    out.* = c;
+    sum.* = c;
 }
 
-/// BENCH_CPU (benchmark harness) when it holds a positive number, else the processors available.
-fn benchCpu() !usize {
-    if (std.c.getenv("BENCH_CPU")) |p| {
-        const n = std.fmt.parseInt(usize, std.mem.span(p), 10) catch 0;
-        if (n > 0) return n;
+fn threadCount(environ: *const std.process.Environ.Map) !usize {
+    if (environ.get("BENCH_CPU")) |s| {
+        const t = std.fmt.parseInt(usize, s, 10) catch 0;
+        if (t > 0) return t;
     }
     return std.Thread.getCpuCount();
 }
 
-fn originalMain() !void {
-    const stdout = compatStdout();
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: i32 = if (arg_it.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
-    const nt = try benchCpu();
-    const running = try allocator.alloc(std.Thread, nt);
-    defer allocator.free(running);
-    const checks = try allocator.alloc(i64, nt);
-    defer allocator.free(checks);
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n: i32 = if (args.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
+    const nt = try threadCount(init.environ_map);
     const min_depth: i32 = 4;
-    const max_depth: i32 = if (n < min_depth + 2) min_depth + 2 else n;
+    const max_depth = @max(min_depth + 2, n);
     const stretch = max_depth + 1;
-    const s = try make(stretch);
-    try stdout.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, check(s) });
-    free(s);
+    const threads = try allocator.alloc(std.Thread, nt);
+    defer allocator.free(threads);
+    const sums = try allocator.alloc(i64, nt);
+    defer allocator.free(sums);
+
+    var stdout_buffer: [1 << 16]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
+    const out = &stdout_writer.interface;
+
+    const t = try make(stretch);
+    try out.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, check(t) });
+    free(t);
+
     const long_lived = try make(max_depth);
     var d = min_depth;
     while (d <= max_depth) : (d += 2) {
-        const iterations = @as(i64, 1) << @intCast(max_depth - d + min_depth);
-        const ntt: i64 = @intCast(nt);
-        for (running, 0..) |*t, k| {
-            const kk: i64 = @intCast(k);
-            t.* = try std.Thread.spawn(.{}, trees, .{ d, @divTrunc(iterations * (kk + 1), ntt) - @divTrunc(iterations * kk, ntt), &checks[k] });
+        const it = @as(i64, 1) << @intCast(max_depth - d + min_depth);
+        const total: i64 = @intCast(nt);
+        for (threads, sums, 0..) |*thread, *sum, k| {
+            const i: i64 = @intCast(k);
+            thread.* = try std.Thread.spawn(.{}, trees, .{ d, @divTrunc(it * (i + 1), total) - @divTrunc(it * i, total), sum });
         }
-        for (running) |t| t.join();
-        var sum: i64 = 0;
-        for (checks) |x| sum += x;
-        try stdout.print("{d}\t trees of depth {d}\t check: {d}\n", .{ iterations, d, sum });
+        // Every thread joined before any sum is read.
+        for (threads) |thread| thread.join();
+        var c: i64 = 0;
+        for (sums) |sum| c += sum;
+        try out.print("{d}\t trees of depth {d}\t check: {d}\n", .{ it, d, c });
     }
-    try stdout.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, check(long_lived) });
+    try out.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, check(long_lived) });
     free(long_lived);
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    try out.flush();
 }

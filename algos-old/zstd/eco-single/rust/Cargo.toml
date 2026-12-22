@@ -1,0 +1,9 @@
+[package]
+name = "zstd-rust-single"
+version = "0.1.0"
+edition = "2021"
+
+# zstd: the Zstandard crate of the Rust ecosystem (binding of libzstd, its C sources built by
+# zstd-sys), used through its bulk API.
+[dependencies]
+zstd = "=0.14.5"

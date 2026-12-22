@@ -1,0 +1,52 @@
+import tenor.math.BigInteger;
+import tenor.math.Numbers;
+
+/**
+ * pidigits, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
+ * the spigot of Gibbons (num, acc, den), one term per step and one digit test with two
+ * divisions, with the multiprecision integers of the standard library (tenor.math.BigInteger).
+ */
+public class PiDigits {
+    public static void main(String[] args) {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 27;
+        BigInteger num = BigInteger.ONE;
+        BigInteger acc = BigInteger.ZERO;
+        BigInteger den = BigInteger.ONE;
+        StringBuilder line = new StringBuilder();
+        StringBuilder out = new StringBuilder();
+        int32 i = 0;
+        int64 k = 0;
+        while (i < n) {
+            k = k + 1;
+            int64 k2 = 2 * k + 1;
+            acc = acc.add(num.multiply(2)).multiply(k2);
+            den = den.multiply(k2);
+            num = num.multiply(k);
+            if (num.compareTo(acc) > 0) {
+                continue;
+            }
+            BigInteger d3 = num.multiply(3).add(acc).divide(den);
+            BigInteger d4 = num.multiply(4).add(acc).divide(den);
+            if (d3.compareTo(d4) != 0) {
+                continue;
+            }
+            int32 digit = d3.toInt32Exact();
+            line.append((char) (48 + digit));
+            i = i + 1;
+            if (i % 10 == 0) {
+                out.append(line.toString() + "\t:" + i + "\n");
+                line = new StringBuilder();
+            }
+            acc = acc.subtract(den.multiply((int64) digit)).multiply(10);
+            num = num.multiply(10);
+        }
+        if (i % 10 != 0) {
+            while (line.length() < 10) {
+                line.append(" ");
+            }
+            out.append(line.toString() + "\t:" + i + "\n");
+        }
+        System.out.print(out.toString());
+        System.out.flush();
+    }
+}

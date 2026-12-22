@@ -22,11 +22,12 @@ type config struct {
 	sel         suite.Selection
 	tenorc      string
 	javaOpts    []string
-	hyperfine   []string
-	table       string // multi, single or opt: only that table; empty: every one
+	nRounds     int    // rounds of the measurement: BENCH_RUNS, at least minRounds (SPEC §9.1); SMOKE: 1
+	seed        uint64 // BENCH_SEED: seed of the draws of order and padding; 0: a new one per table
+	table       string // multi, single, opt, eco-multi or eco-single: only that table; empty: every one
 	argsSingle  string
 	argsOpt     string
-	maxTime     string // seconds, as given
+	maxTime     string // seconds, as given; empty: 30 times the reference (SPEC §9.1)
 	timeout     time.Duration
 	calibrateMS int64
 	expected    string // BENCH_EXPECTED
@@ -34,10 +35,11 @@ type config struct {
 	force       bool   // FORCE: build and measure everything again, even up to date
 	quickCheck  bool   // check without the benchmark sizes (bench check-quick)
 
-	// Set by setupCPU.
-	cpu     int      // BENCH_CPU; 0: no limit
-	prefix  []string // taskset -c CPUS, before every measured program
-	cpuDesc string
+	// Set by setupCPU, then by tableCPU for each table.
+	cpu      int      // BENCH_CPU of the run (the name of the results files); 0: no limit
+	prefix   []string // taskset -c CPUS, before every measured program
+	cpuDesc  string
+	javaBase string // JAVA_TOOL_OPTIONS before setupCPU
 }
 
 func env(name, def string) string {
@@ -53,11 +55,10 @@ func loadConfig(root string) (*config, error) {
 		sizesFile:  filepath.Join(root, suite.SizesFile),
 		tenorc:     env("TENORC", "tenorc"),
 		javaOpts:   strings.Fields(os.Getenv("JAVA_OPTS")),
-		hyperfine:  strings.Fields(env("HYPERFINE_OPTS", "--runs 5")), // runs of ~1 s (CALIBRATE_MS): 5 are enough
 		table:      os.Getenv("TABLE"),
 		argsSingle: os.Getenv("ARGS_SINGLE"),
 		argsOpt:    os.Getenv("ARGS_OPT"),
-		maxTime:    env("MAX_TIME", "10"),
+		maxTime:    os.Getenv("MAX_TIME"), // empty: the rule of SPEC §9.1 (see refFactor)
 		expected:   os.Getenv("BENCH_EXPECTED"),
 		smoke:      os.Getenv("SMOKE") != "" && os.Getenv("SMOKE") != "0",
 		force:      os.Getenv("FORCE") != "" && os.Getenv("FORCE") != "0",
@@ -65,7 +66,20 @@ func loadConfig(root string) (*config, error) {
 	}
 	if c.smoke {
 		// The fastest bench: same files and report, a trend rather than a precise measurement.
-		c.hyperfine = []string{"--runs", "1"}
+		c.nRounds = 1
+	} else {
+		n, err := strconv.Atoi(env("BENCH_RUNS", strconv.Itoa(minRounds)))
+		if err != nil || n < minRounds {
+			return nil, exitf(2, "BENCH_RUNS must be a number of at least %d (SPEC §9.1): %s", minRounds, os.Getenv("BENCH_RUNS"))
+		}
+		c.nRounds = n
+	}
+	if v := os.Getenv("BENCH_SEED"); v != "" {
+		seed, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || seed == 0 {
+			return nil, exitf(2, "BENCH_SEED must be a positive number: %s", v)
+		}
+		c.seed = seed
 	}
 	if f := os.Getenv("FILTER"); f != "" {
 		re, err := regexp.Compile(f)
@@ -74,13 +88,16 @@ func loadConfig(root string) (*config, error) {
 		}
 		c.sel.Filter = re
 	}
-	secs, err := strconv.ParseFloat(c.maxTime, 64)
-	if err != nil || secs <= 0 {
-		return nil, exitf(2, "MAX_TIME must be a positive number of seconds: %s", c.maxTime)
+	if c.maxTime != "" {
+		secs, err := strconv.ParseFloat(c.maxTime, 64)
+		if err != nil || secs <= 0 {
+			return nil, exitf(2, "MAX_TIME must be a positive number of seconds: %s", c.maxTime)
+		}
+		c.timeout = time.Duration(secs * float64(time.Second))
 	}
-	c.timeout = time.Duration(secs * float64(time.Second))
 	// ms: calibrate keeps the smallest size on which the fastest program runs this long, so that
 	// process and runtime start-up (JVM, .NET) stays small next to the measured work.
+	var err error
 	if c.calibrateMS, err = strconv.ParseInt(env("CALIBRATE_MS", "1000"), 10, 64); err != nil || c.calibrateMS <= 0 {
 		return nil, exitf(2, "CALIBRATE_MS must be a positive number: %s", os.Getenv("CALIBRATE_MS"))
 	}
@@ -102,14 +119,37 @@ func (c *config) setupCPU() error {
 		return exitf(2, "BENCH_CPU must be a positive number: %s", v)
 	}
 	c.cpu = n
+	c.javaBase = os.Getenv("JAVA_TOOL_OPTIONS")
+	return c.applyCPU(n)
+}
+
+// tableCPU applies the threads SPEC §7 gives a table: one for single and eco-single, and for
+// threadring, whose one task is active at a time; BENCH_CPU for the others. Without BENCH_CPU (no
+// limit), nothing changes. The results keep the name of the run's BENCH_CPU (results-TABLE-cpuN),
+// so that the report finds every table of the run; their .env holds the threads really used.
+func (c *config) tableCPU(algo, table string) error {
+	if c.cpu == 0 {
+		return nil
+	}
+	n := c.cpu
+	if table == "single" || table == "eco-single" || algo == "threadring" {
+		n = 1
+	}
+	return c.applyCPU(n)
+}
+
+// applyCPU sets the variables of the runtimes to n threads, and pins to n physical cores.
+func (c *config) applyCPU(n int) error {
+	v := strconv.Itoa(n)
 	for _, name := range []string{"BENCH_CPU", "OMP_NUM_THREADS", "RAYON_NUM_THREADS", "GOMAXPROCS", "TOKIO_WORKER_THREADS", "DOTNET_PROCESSOR_COUNT"} {
 		os.Setenv(name, v)
 	}
 	java := "-XX:ActiveProcessorCount=" + v
-	if j := os.Getenv("JAVA_TOOL_OPTIONS"); j != "" {
-		java = j + " " + java
+	if c.javaBase != "" {
+		java = c.javaBase + " " + java
 	}
 	os.Setenv("JAVA_TOOL_OPTIONS", java)
+	c.prefix = nil
 	if env("BENCH_PIN", "1") == "0" || !proc.Have("taskset") {
 		c.cpuDesc = fmt.Sprintf(", BENCH_CPU=%d, not pinned", n)
 		return nil

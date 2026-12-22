@@ -1,10 +1,11 @@
-/* fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
- * linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
- * search in the cumulative probabilities, the lines of 60 written one by one through the buffered
- * stdout of the C library. */
+/* fasta, single table (SPEC.md, annex A.4): the ALU sequence repeated over 2n nucleotides, then 3n
+ * and 5n nucleotides drawn from the IUB and HOMO probabilities. One linear congruential generator
+ * (seed 42), stepped once per nucleotide in output order and divided by IM in double; the nucleotide
+ * is the first symbol whose cumulative probability exceeds the draw, found by a linear search. Lines
+ * of 60, each written in one fwrite to the buffered stdout of the C library, on one thread. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #define IM 139968
 #define IA 3877
@@ -20,7 +21,7 @@ static const char ALU[] =
     "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC"
     "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
 
-static unsigned seed = 42;
+static uint32_t seed = 42;
 
 static double random_next(void) {
     seed = (seed * IA + IC) % IM;
@@ -30,12 +31,12 @@ static double random_next(void) {
 static void repeat(const char *header, int count) {
     fputs(header, stdout);
     char line[LINE + 1];
-    int len = (int)strlen(ALU), pos = 0;
+    int pos = 0;
     while (count > 0) {
         int n = count < LINE ? count : LINE;
         for (int i = 0; i < n; i++) {
             line[i] = ALU[pos];
-            pos = pos + 1 == len ? 0 : pos + 1;
+            pos = pos + 1 == (int)sizeof ALU - 1 ? 0 : pos + 1;
         }
         line[n] = '\n';
         fwrite(line, 1, n + 1, stdout);

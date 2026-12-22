@@ -147,7 +147,7 @@ func (s *session) checkSize(table, size string) error {
 		}
 	}
 	for _, label := range t.slow {
-		ui.Log("  %s-%s %-18s %sslower than %ss%s", ui.Yellow, ui.Reset, label, ui.Yellow, s.maxTime, ui.Reset)
+		ui.Log("  %s-%s %-18s %sslower than %ss%s", ui.Yellow, ui.Reset, label, ui.Yellow, t.maxTime, ui.Reset)
 	}
 	for _, f := range t.failed {
 		label, reason, _ := strings.Cut(f, "\t")

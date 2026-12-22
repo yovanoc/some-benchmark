@@ -1,156 +1,132 @@
-// binary-trees, optimized table (see algos/OPT.md): the single-thread algorithm, with
-// - the trees of every depth spread over BENCH_CPU std.Threads that take chunks from an atomic
-//   counter (dynamic chunks);
-// - the nodes of each tree allocated in a region of the standard library,
-//   std.heap.FixedBufferAllocator (one buffer per thread, sized for the deepest tree), reset once
-//   the tree is checked. (std.heap.ArenaAllocator is thread-safe in Zig 0.17: an atomic operation
-//   per allocation, 4x slower here.) The compatibility block at the end ports the I/O
-//   and arguments to the std.Io API of Zig 0.17.
+// binarytrees, opt table (SPEC.md §5.4): the single's algorithm and trees (nodes holding their two
+// children and nothing else, the node allocated before its children, left then right, each tree
+// freed as soon as it is checked), with two families:
+// - 1, parallelism: T std.Thread, the main thread among them, take tasks one by one from an atomic
+//   counter: the stretch tree, then blocks of about it / 8T trees of each depth, deepest first. The
+//   main thread first makes and checks the long-lived tree, kept to the end.
+// - 7, arenas: each thread allocates its nodes in its own std.heap.FixedBufferAllocator, whose
+//   buffer holds a stretch tree, and frees each tree at once by reset() as soon as it is checked;
+//   the long-lived tree has a FixedBufferAllocator of its own, freed at the end. (The
+//   std.heap.ArenaAllocator of Zig 0.17 is thread-safe: an atomic operation per node.)
+// T = BENCH_CPU, else the number of logical processors.
 
 const std = @import("std");
+
+const Arena = std.heap.FixedBufferAllocator;
 
 const Node = struct {
     left: ?*Node,
     right: ?*Node,
 };
 
-fn make(a: std.mem.Allocator, depth: i32) *Node {
-    const n = a.create(Node) catch @panic("out of memory");
-    if (depth > 0) {
-        n.left = make(a, depth - 1);
-        n.right = make(a, depth - 1);
+/// Bytes of a tree of depth d: 2^(d+1) - 1 nodes.
+fn treeBytes(d: i32) usize {
+    return ((@as(usize, 2) << @intCast(d)) - 1) * @sizeOf(Node);
+}
+
+fn make(arena: *Arena, d: i32) *Node {
+    const n = arena.allocator().create(Node) catch @panic("arena too small");
+    if (d > 0) {
+        n.left = make(arena, d - 1);
+        n.right = make(arena, d - 1);
     } else {
-        n.left = null;
-        n.right = null;
+        n.* = .{ .left = null, .right = null };
     }
     return n;
 }
 
 fn check(n: *const Node) i64 {
-    if (n.left) |l| return 1 + check(l) + check(n.right.?);
-    return 1;
+    const left = n.left orelse return 1;
+    return 1 + check(left) + check(n.right.?);
 }
 
-const Chunk = struct { k: usize, count: i64 };
-
-const Shared = struct {
-    chunks: []const Chunk,
-    next: std.atomic.Value(usize) = .init(0),
-    min_depth: i32,
-    max_depth: i32,
+const Task = struct {
+    depth: i32,
+    count: i64,
+    slot: usize, // 0: the stretch tree; 1 + k: the trees of depth minD + 2k
 };
 
-/// Bytes of a buffer that holds a tree of the given depth.
-fn treeBytes(depth: i32) usize {
-    return (@as(usize, 1) << @intCast(depth + 1)) * @sizeOf(Node);
-}
+const Shared = struct {
+    tasks: []const Task,
+    next: std.atomic.Value(usize) = .init(0),
+    sums: []std.atomic.Value(i64),
+    arena_bytes: usize,
+};
 
-fn worker(sh: *Shared, out: []i64) void {
-    const buf = std.heap.page_allocator.alloc(u8, treeBytes(sh.max_depth)) catch @panic("out of memory");
-    defer std.heap.page_allocator.free(buf);
-    var region = std.heap.FixedBufferAllocator.init(buf);
-    const a = region.allocator();
-    @memset(out, 0);
+fn worker(sh: *Shared) void {
+    const buffer = std.heap.page_allocator.alloc(u8, sh.arena_bytes) catch @panic("out of memory");
+    defer std.heap.page_allocator.free(buffer);
+    var arena: Arena = .init(buffer);
     while (true) {
         const i = sh.next.fetchAdd(1, .monotonic);
-        if (i >= sh.chunks.len) break;
-        const ch = sh.chunks[i];
-        const d = sh.min_depth + 2 * @as(i32, @intCast(ch.k));
+        if (i >= sh.tasks.len) return;
+        const task = sh.tasks[i];
         var c: i64 = 0;
         var j: i64 = 0;
-        while (j < ch.count) : (j += 1) {
-            c += check(make(a, d));
-            region.reset();
+        while (j < task.count) : (j += 1) {
+            c += check(make(&arena, task.depth));
+            arena.reset();
         }
-        out[ch.k] += c;
+        _ = sh.sums[task.slot].fetchAdd(c, .monotonic);
     }
 }
 
-/// BENCH_CPU (benchmark harness) when it holds a positive number, else the processors available.
-fn benchCpu() !usize {
-    if (std.c.getenv("BENCH_CPU")) |p| {
-        const n = std.fmt.parseInt(usize, std.mem.span(p), 10) catch 0;
-        if (n > 0) return n;
+fn threadCount(environ: *const std.process.Environ.Map) !usize {
+    if (environ.get("BENCH_CPU")) |s| {
+        const t = std.fmt.parseInt(usize, s, 10) catch 0;
+        if (t > 0) return t;
     }
     return std.Thread.getCpuCount();
 }
 
-fn originalMain() !void {
-    const gpa = std.heap.c_allocator;
-    const stdout = compatStdout();
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: i32 = if (arg_it.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
-    const nt = try benchCpu();
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n: i32 = if (args.next()) |a| try std.fmt.parseInt(i32, a, 10) else 21;
+    const nt = try threadCount(init.environ_map);
     const min_depth: i32 = 4;
-    const max_depth: i32 = if (n < min_depth + 2) min_depth + 2 else n;
+    const max_depth = @max(min_depth + 2, n);
     const stretch = max_depth + 1;
     const nd: usize = @intCast(@divTrunc(max_depth - min_depth, 2) + 1);
 
-    const main_buf = try std.heap.page_allocator.alloc(u8, treeBytes(stretch));
-    defer std.heap.page_allocator.free(main_buf);
-    var main_region = std.heap.FixedBufferAllocator.init(main_buf);
-    try stdout.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, check(make(main_region.allocator(), stretch)) });
-    main_region.reset();
-    const long_lived = make(main_region.allocator(), max_depth);
-
-    var chunks: std.ArrayList(Chunk) = .empty;
-    defer chunks.deinit(gpa);
-    for (0..nd) |k| {
+    var tasks: std.ArrayList(Task) = .empty;
+    defer tasks.deinit(gpa);
+    try tasks.append(gpa, .{ .depth = stretch, .count = 1, .slot = 0 });
+    var k = nd;
+    while (k > 0) {
+        k -= 1;
         const d = min_depth + 2 * @as(i32, @intCast(k));
         const it = @as(i64, 1) << @intCast(max_depth - d + min_depth);
-        const cs = @max(1, @divTrunc(it, 8 * @as(i64, @intCast(nt))));
+        const size = @max(1, @divTrunc(it, 8 * @as(i64, @intCast(nt))));
         var done: i64 = 0;
-        while (done < it) : (done += cs) try chunks.append(gpa, .{ .k = k, .count = @min(cs, it - done) });
+        while (done < it) : (done += size) try tasks.append(gpa, .{ .depth = d, .count = @min(size, it - done), .slot = 1 + k });
     }
-    var sh = Shared{ .chunks = chunks.items, .min_depth = min_depth, .max_depth = max_depth };
-    const outs = try gpa.alloc(i64, nt * nd);
-    defer gpa.free(outs);
-    const running = try gpa.alloc(std.Thread, nt);
-    defer gpa.free(running);
-    for (running, 0..) |*t, w| t.* = try std.Thread.spawn(.{}, worker, .{ &sh, outs[w * nd .. (w + 1) * nd] });
-    for (running) |t| t.join();
-    for (0..nd) |k| {
-        const d = min_depth + 2 * @as(i32, @intCast(k));
-        var sum: i64 = 0;
-        for (0..nt) |w| sum += outs[w * nd + k];
-        try stdout.print("{d}\t trees of depth {d}\t check: {d}\n", .{ @as(i64, 1) << @intCast(max_depth - d + min_depth), d, sum });
+    const sums = try gpa.alloc(std.atomic.Value(i64), 1 + nd);
+    defer gpa.free(sums);
+    @memset(sums, .init(0));
+    var sh: Shared = .{ .tasks = tasks.items, .sums = sums, .arena_bytes = treeBytes(stretch) };
+
+    const threads = try gpa.alloc(std.Thread, nt - 1);
+    defer gpa.free(threads);
+    for (threads) |*thread| thread.* = try std.Thread.spawn(.{}, worker, .{&sh});
+    const long_lived_buffer = try std.heap.page_allocator.alloc(u8, treeBytes(max_depth));
+    defer std.heap.page_allocator.free(long_lived_buffer);
+    var long_lived_arena: Arena = .init(long_lived_buffer);
+    const long_lived = make(&long_lived_arena, max_depth);
+    const long_lived_check = check(long_lived);
+    worker(&sh);
+    for (threads) |thread| thread.join();
+
+    var stdout_buffer: [1 << 16]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
+    const out = &stdout_writer.interface;
+    try out.print("stretch tree of depth {d}\t check: {d}\n", .{ stretch, sums[0].load(.monotonic) });
+    for (0..nd) |i| {
+        const d = min_depth + 2 * @as(i32, @intCast(i));
+        const it = @as(i64, 1) << @intCast(max_depth - d + min_depth);
+        try out.print("{d}\t trees of depth {d}\t check: {d}\n", .{ it, d, sums[1 + i].load(.monotonic) });
     }
-    try stdout.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, check(long_lived) });
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    try out.print("long lived tree of depth {d}\t check: {d}\n", .{ max_depth, long_lived_check });
+    try out.flush();
 }

@@ -1,10 +1,14 @@
-import tenor.math.Numbers;
+// nbody, single table (SPEC.md, annex A.9), on one thread. Five bodies (the Sun, Jupiter, Saturn,
+// Uranus, Neptune), each an object of the class Body holding seven 64-bit floats, in an array. The
+// Sun gets the opposite of the total momentum, then n steps of 0.01: the pair loop i < j with one
+// square root per pair updates the velocities, then every position moves. The energy is printed
+// with 9 decimals before and after, rounded from its exact binary value (BigDecimal.fromExact,
+// half to even, as printf: SPEC.md §4.7). Every sum and product is grouped as in the annex.
 
-/**
- * n-body, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
- * five bodies, each a record of seven 64-bit floats, advanced by the pair loop i < j with one
- * square root per pair (no vectors, no approximate reciprocal square root).
- */
+import tenor.math.BigDecimal;
+import tenor.math.Numbers;
+import tenor.math.RoundingMode;
+
 public class NBody {
     static final fp64 PI = 3.141592653589793;
     static final fp64 SOLAR_MASS = 4.0 * PI * PI;
@@ -36,20 +40,20 @@ public class NBody {
 
     static void advance(Body[] bodies, fp64 dt) {
         for (uint64 i = 0; i < 5; i = i + 1) {
+            Body bi = bodies[i];
             for (uint64 j = i + 1; j < 5; j = j + 1) {
-                Body bi = bodies[i];
                 Body bj = bodies[j];
                 fp64 dx = bi.x - bj.x;
                 fp64 dy = bi.y - bj.y;
                 fp64 dz = bi.z - bj.z;
-                fp64 d2 = dx * dx + dy * dy + dz * dz;
+                fp64 d2 = (dx * dx + dy * dy) + dz * dz;
                 fp64 mag = dt / (d2 * Math.sqrt(d2));
-                bi.vx = bi.vx - dx * bj.mass * mag;
-                bi.vy = bi.vy - dy * bj.mass * mag;
-                bi.vz = bi.vz - dz * bj.mass * mag;
-                bj.vx = bj.vx + dx * bi.mass * mag;
-                bj.vy = bj.vy + dy * bi.mass * mag;
-                bj.vz = bj.vz + dz * bi.mass * mag;
+                bi.vx = bi.vx - (dx * bj.mass) * mag;
+                bi.vy = bi.vy - (dy * bj.mass) * mag;
+                bi.vz = bi.vz - (dz * bj.mass) * mag;
+                bj.vx = bj.vx + (dx * bi.mass) * mag;
+                bj.vy = bj.vy + (dy * bi.mass) * mag;
+                bj.vz = bj.vz + (dz * bi.mass) * mag;
             }
         }
         for (uint64 i = 0; i < 5; i = i + 1) {
@@ -63,16 +67,24 @@ public class NBody {
     static fp64 energy(Body[] bodies) {
         fp64 e = 0.0;
         for (uint64 i = 0; i < 5; i = i + 1) {
-            Body b = bodies[i];
-            e = e + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
+            Body bi = bodies[i];
+            e = e + (0.5 * bi.mass) * ((bi.vx * bi.vx + bi.vy * bi.vy) + bi.vz * bi.vz);
             for (uint64 j = i + 1; j < 5; j = j + 1) {
-                fp64 dx = b.x - bodies[j].x;
-                fp64 dy = b.y - bodies[j].y;
-                fp64 dz = b.z - bodies[j].z;
-                e = e - b.mass * bodies[j].mass / Math.sqrt(dx * dx + dy * dy + dz * dz);
+                Body bj = bodies[j];
+                fp64 dx = bi.x - bj.x;
+                fp64 dy = bi.y - bj.y;
+                fp64 dz = bi.z - bj.z;
+                e = e - (bi.mass * bj.mass) / Math.sqrt((dx * dx + dy * dy) + dz * dz);
             }
         }
         return e;
+    }
+
+    // x with 9 decimals, rounded half to even from its exact binary value; a negative value keeps
+    // its sign when it rounds to zero, as with printf.
+    static String format(fp64 x) {
+        String s = BigDecimal.fromExact(x).setScale(9, RoundingMode.HALF_EVEN).toPlainString();
+        return (x < 0.0 or 1.0 / x < 0.0) and (not s.startsWith("-")) ? "-" + s : s;
     }
 
     public static void main(String[] args) {
@@ -95,10 +107,10 @@ public class NBody {
         bodies[0].vx = -px / SOLAR_MASS;
         bodies[0].vy = -py / SOLAR_MASS;
         bodies[0].vz = -pz / SOLAR_MASS;
-        System.out.println(Fixed.nine(energy(bodies)));
+        System.out.println(format(energy(bodies)));
         for (int32 i = 0; i < n; i = i + 1) {
             advance(bodies, 0.01);
         }
-        System.out.println(Fixed.nine(energy(bodies)));
+        System.out.println(format(energy(bodies)));
     }
 }

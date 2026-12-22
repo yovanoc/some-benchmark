@@ -1,7 +1,10 @@
-// fannkuch-redux, multithreaded, the plain algorithm of the multi-thread table (see
-// multi/README.md): the n! permutations, in the counting order of the single-thread program,
-// split into BENCH_CPU contiguous blocks of indices, one goroutine per block (sync.WaitGroup);
-// each goroutine rebuilds the generator state at the start of its block (factorial number system).
+// fannkuch-redux, multi table (SPEC.md, annex A.3): the single's algorithm, with the n! permutations
+// numbered in its counting order and split into T = BENCH_CPU contiguous blocks of indices
+// [n!*t/T, n!*(t+1)/T) (64-bit bounds), one goroutine per block, started once and awaited with a
+// sync.WaitGroup. Each goroutine rebuilds the generator state at the first index of its block
+// (factorial number system), then flips each permutation element by element in [16]int32 arrays
+// as the single does; the sign of a permutation's flips in the checksum follows its global index.
+// The checksums are added and the maximums combined on the main goroutine.
 package main
 
 import (
@@ -12,28 +15,30 @@ import (
 	"sync"
 )
 
+// block is bloc(first, last) of the annex: the checksum and maximum flips of the permutations of
+// indices first .. last-1.
 func block(n int, first, last int64) (int64, int32) {
 	var checksum int64
 	var maxFlips int32
 	if first >= last {
-		return 0, 0
+		return checksum, maxFlips
 	}
 	var perm, perm1, count [16]int32
-	for i := 0; i < n; i++ {
+	for i := range n {
 		perm1[i] = int32(i)
 	}
 	idx := first
-	f := int64(1)
-	for i := 1; i < n; i++ {
+	f := int64(1) // (n-1)!
+	for i := 2; i < n; i++ {
 		f *= int64(i)
 	}
-	for i := n - 1; i > 0; i-- {
+	for i := n - 1; i >= 1; i-- {
 		d := idx / f
 		idx %= f
-		count[i] = int32(i+1) - int32(d)
-		for s := int64(0); s < d; s++ {
+		count[i] = int32(i + 1 - int(d))
+		for range d {
 			p0 := perm1[0]
-			for j := 0; j < i; j++ {
+			for j := range i {
 				perm1[j] = perm1[j+1]
 			}
 			perm1[i] = p0
@@ -45,15 +50,12 @@ func block(n int, first, last int64) (int64, int32) {
 		copy(perm[:n], perm1[:n])
 		var flips int32
 		for k := perm[0]; k != 0; k = perm[0] {
-			k2 := (k + 1) >> 1
-			for i := int32(0); i < k2; i++ {
+			for i := range (k + 1) / 2 {
 				perm[i], perm[k-i] = perm[k-i], perm[i]
 			}
 			flips++
 		}
-		if flips > maxFlips {
-			maxFlips = flips
-		}
+		maxFlips = max(maxFlips, flips)
 		if p%2 == 0 {
 			checksum += int64(flips)
 		} else {
@@ -64,7 +66,7 @@ func block(n int, first, last int64) (int64, int32) {
 		}
 		for {
 			p0 := perm1[0]
-			for i := 0; i < r; i++ {
+			for i := range r {
 				perm1[i] = perm1[i+1]
 			}
 			perm1[r] = p0
@@ -81,6 +83,7 @@ func block(n int, first, last int64) (int64, int32) {
 	}
 }
 
+// threads is T: BENCH_CPU when it holds a positive integer, else the number of logical processors.
 func threads() int64 {
 	if t, err := strconv.Atoi(os.Getenv("BENCH_CPU")); err == nil && t > 0 {
 		return int64(t)
@@ -91,29 +94,30 @@ func threads() int64 {
 func main() {
 	n := 11
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	nt := threads()
-	total := int64(1)
+	total := int64(1) // n!
 	for i := 2; i <= n; i++ {
 		total *= int64(i)
 	}
 	checksums := make([]int64, nt)
-	flips := make([]int32, nt)
+	maxFlips := make([]int32, nt)
 	var wg sync.WaitGroup
-	for t := int64(0); t < nt; t++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			checksums[t], flips[t] = block(n, total*t/nt, total*(t+1)/nt)
-		}()
+	for t := range nt {
+		wg.Go(func() {
+			checksums[t], maxFlips[t] = block(n, total*t/nt, total*(t+1)/nt)
+		})
 	}
 	wg.Wait()
 	var checksum int64
-	var maxFlips int32
-	for t := range checksums {
+	var flips int32
+	for t := range nt {
 		checksum += checksums[t]
-		maxFlips = max(maxFlips, flips[t])
+		flips = max(flips, maxFlips[t])
 	}
-	fmt.Printf("%d\nPfannkuchen(%d) = %d\n", checksum, n, maxFlips)
+	fmt.Printf("%d\nPfannkuchen(%d) = %d\n", checksum, n, flips)
 }

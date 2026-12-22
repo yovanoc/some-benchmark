@@ -11,7 +11,7 @@
 //	toolchains update --all   the same for every toolchain, even those up to date
 //
 // Tenor has no public download: its SDK (/opt/tenor-sdk) is checked and updated by hand. The C
-// libraries (pcre2, gmp, apr, zstd, libuv) come from nixpkgs. The root is the nearest directory
+// libraries (pcre2, gmp, apr, zstd) come from nixpkgs. The root is the nearest directory
 // above the working directory that holds toolchains.json.
 package main
 

@@ -1,5 +1,9 @@
-// Thread ring, Go version: 503 goroutines linked by buffered channels (capacity 1) pass a token n times;
-// the goroutine that receives 0 is written.
+// threadring, multi table (SPEC.md, annex A.14), pure language: 503 goroutines, numbered 1 to 503,
+// linked in a ring by 503 channels of capacity 1. Goroutine i reads channel i and writes token - 1
+// into channel i + 1, the last one into the first channel; the goroutine that reads 0 signals its
+// number on a channel of capacity 1 and ends. main writes n into the first channel and prints the
+// signaled number. Default runtime: GOMAXPROCS comes from the environment (BENCH_CPU=1: one
+// processor), the program does not read BENCH_CPU.
 package main
 
 import (
@@ -10,28 +14,34 @@ import (
 
 const ring = 503
 
+// task is goroutine id of the ring: it passes the token on, minus one, until it reads 0.
+func task(id int, input <-chan int, output, done chan<- int) {
+	for {
+		token := <-input
+		if token == 0 {
+			done <- id
+			return
+		}
+		output <- token - 1
+	}
+}
+
 func main() {
 	n := 5000000
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
-	chans := make([]chan int, ring)
-	for i := range chans {
-		chans[i] = make(chan int, 1)
+	channels := make([]chan int, ring)
+	for i := range channels {
+		channels[i] = make(chan int, 1)
 	}
-	done := make(chan int)
-	for i := 0; i < ring; i++ {
-		go func(id int, in, out chan int) {
-			for {
-				t := <-in
-				if t == 0 {
-					done <- id
-					return
-				}
-				out <- t - 1
-			}
-		}(i+1, chans[i], chans[(i+1)%ring])
+	done := make(chan int, 1)
+	for i := range ring {
+		go task(i+1, channels[i], channels[(i+1)%ring], done)
 	}
-	chans[0] <- n
+	channels[0] <- n
 	fmt.Println(<-done)
 }

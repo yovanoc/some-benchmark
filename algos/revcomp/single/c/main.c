@@ -1,7 +1,9 @@
-/* reverse-complement, single-threaded, the plain algorithm of the single-thread table (see
- * single/README.md): the whole standard input read into memory, each sequence gathered without its
- * newlines, then complemented one byte at a time through a 256-entry table, from the end, into an
- * output buffer of lines of 60, written with one fwrite. */
+/* reverse-complement, single table (SPEC.md, annex A.12): the whole standard input read into one
+ * buffer by a fread loop, then taken line by line. A header line is written as is; the lines of a
+ * sequence are compacted in place in that buffer, end to end without their newlines, right after
+ * their header line. At the next header and at the end, the sequence is complemented through the
+ * 256-entry COMP table, one lookup per nucleotide read from its end, into an output buffer of lines
+ * of 60, written in one fwrite. One thread. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,17 +12,18 @@
 
 static unsigned char comp[256];
 
-static void fill(const unsigned char *seq, long len, unsigned char *out, long first, long last) {
-    for (long l = first; l < last; l++) {
-        long end = (l + 1) * LINE < len ? (l + 1) * LINE : len;
-        for (long i = l * LINE; i < end; i++) out[i + l] = comp[seq[len - 1 - i]];
+/* Output lines first..last-1 of the reverse complement of seq. */
+static void fill(const unsigned char *seq, size_t len, unsigned char *out, size_t first, size_t last) {
+    for (size_t l = first; l < last; l++) {
+        size_t end = LINE * (l + 1) < len ? LINE * (l + 1) : len;
+        for (size_t i = LINE * l; i < end; i++) out[i + l] = comp[seq[len - 1 - i]];
         out[end + l] = '\n';
     }
 }
 
-static void flush(const unsigned char *seq, long len) {
-    long lines = (len + LINE - 1) / LINE;
-    unsigned char *out = malloc(len + lines + 1);
+static void flush(const unsigned char *seq, size_t len) {
+    size_t lines = (len + LINE - 1) / LINE;
+    unsigned char *out = malloc(len + lines);
     fill(seq, len, out, 0, lines);
     fwrite(out, 1, len + lines, stdout);
     free(out);
@@ -36,24 +39,23 @@ int main(void) {
         size += n;
         if (size == cap) in = realloc(in, cap *= 2);
     }
-    unsigned char *seq = malloc(size + 1);
-    long len = 0;
+    /* The sequence being read, compacted in in[start..end); started once a header line is seen. */
+    size_t start = 0, end = 0;
     int started = 0;
     for (size_t pos = 0; pos < size;) {
         unsigned char *nl = memchr(in + pos, '\n', size - pos);
-        size_t end = nl ? (size_t)(nl - in) : size;
+        size_t eol = nl ? (size_t)(nl - in) : size, next = nl ? eol + 1 : size;
         if (in[pos] == '>') {
-            if (started) flush(seq, len);
+            if (started) flush(in + start, end - start);
+            fwrite(in + pos, 1, next - pos, stdout);
             started = 1;
-            len = 0;
-            fwrite(in + pos, 1, end - pos, stdout);
-            fputc('\n', stdout);
-        } else {
-            memcpy(seq + len, in + pos, end - pos);
-            len += end - pos;
+            start = end = next;
+        } else if (started) {
+            memmove(in + end, in + pos, eol - pos);
+            end += eol - pos;
         }
-        pos = end + 1;
+        pos = next;
     }
-    if (started) flush(seq, len);
-    return 0;
+    if (started) flush(in + start, end - start);
+    return fflush(stdout) != 0 || ferror(stdout);
 }

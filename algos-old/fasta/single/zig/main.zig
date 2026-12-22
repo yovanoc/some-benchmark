@@ -1,0 +1,113 @@
+// fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
+// linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
+// search in the cumulative probabilities, the lines of 60 written one by one through the buffered
+// stdout writer of the compatibility block at the end (Zig 0.17 std.Io, 64 KiB buffer).
+
+const std = @import("std");
+
+const IM: u32 = 139968;
+const IA: u32 = 3877;
+const IC: u32 = 29573;
+const LINE = 60;
+
+const ALU = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG" ++
+    "GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA" ++
+    "CCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAAT" ++
+    "ACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCA" ++
+    "GCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGG" ++
+    "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC" ++
+    "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
+
+var seed: u32 = 42;
+
+fn randomNext() f64 {
+    seed = (seed * IA + IC) % IM;
+    return @as(f64, @floatFromInt(seed)) / @as(f64, @floatFromInt(IM));
+}
+
+fn repeat(out: *std.Io.Writer, header: []const u8, count_in: usize) !void {
+    try out.writeAll(header);
+    var line: [LINE + 1]u8 = undefined;
+    var pos: usize = 0;
+    var count = count_in;
+    while (count > 0) {
+        const n = @min(count, LINE);
+        for (line[0..n]) |*c| {
+            c.* = ALU[pos];
+            pos = if (pos + 1 == ALU.len) 0 else pos + 1;
+        }
+        line[n] = '\n';
+        try out.writeAll(line[0 .. n + 1]);
+        count -= n;
+    }
+}
+
+fn random(out: *std.Io.Writer, header: []const u8, comptime symbols: []const u8, probabilities: [symbols.len]f64, count_in: usize) !void {
+    var cumulative: [symbols.len]f64 = undefined;
+    var sum: f64 = 0;
+    for (probabilities, 0..) |p, i| {
+        sum += p;
+        cumulative[i] = sum;
+    }
+    try out.writeAll(header);
+    var line: [LINE + 1]u8 = undefined;
+    var count = count_in;
+    while (count > 0) {
+        const n = @min(count, LINE);
+        for (line[0..n]) |*c| {
+            const r = randomNext();
+            var j: usize = 0;
+            while (j < symbols.len - 1 and r >= cumulative[j]) j += 1;
+            c.* = symbols[j];
+        }
+        line[n] = '\n';
+        try out.writeAll(line[0 .. n + 1]);
+        count -= n;
+    }
+}
+
+fn originalMain() !void {
+    const out = compatStdout();
+    var arg_it = compatArgs();
+    _ = arg_it.skip();
+    const n: usize = if (arg_it.next()) |a| try std.fmt.parseInt(usize, a, 10) else 1000;
+    try repeat(out, ">ONE Homo sapiens alu\n", n * 2);
+    try random(out, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY", .{ 0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 }, n * 3);
+    try random(out, ">THREE Homo sapiens frequency\n", "acgt", .{ 0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008 }, n * 5);
+}
+
+// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
+var compat_io: std.Io = undefined;
+var compat_args: []const [:0]const u8 = &.{};
+var compat_stdout_buffer: [1 << 16]u8 = undefined;
+var compat_stdout_writer: std.Io.File.Writer = undefined;
+
+const CompatArgs = struct {
+    i: usize = 0,
+    fn skip(self: *CompatArgs) bool {
+        if (self.i >= compat_args.len) return false;
+        self.i += 1;
+        return true;
+    }
+    fn next(self: *CompatArgs) ?[:0]const u8 {
+        if (self.i >= compat_args.len) return null;
+        self.i += 1;
+        return compat_args[self.i - 1];
+    }
+};
+
+fn compatArgs() CompatArgs {
+    return .{};
+}
+
+fn compatStdout() *std.Io.Writer {
+    return &compat_stdout_writer.interface;
+}
+
+pub fn main(init: std.process.Init) !void {
+    compat_io = init.io;
+    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
+    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
+    try originalMain();
+    try compat_stdout_writer.interface.flush();
+}

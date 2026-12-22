@@ -3,11 +3,13 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func repo(t *testing.T, sizes string, files map[string]string) string {
 	}
 	t.Chdir(root)
 	root, _ = filepath.EvalSymlinks(root) // the root bench finds (macOS: /var is /private/var)
-	for _, v := range []string{"BENCH_CPU", "FILTER", "LANGS", "TABLE", "ARGS_SINGLE", "ARGS_OPT", "BENCH_EXPECTED", "MAX_TIME", "HYPERFINE_OPTS"} {
+	for _, v := range []string{"BENCH_CPU", "FILTER", "LANGS", "TABLE", "ARGS_SINGLE", "ARGS_OPT", "BENCH_EXPECTED", "MAX_TIME", "BENCH_RUNS", "BENCH_SEED", "SMOKE"} {
 		t.Setenv(v, "")
 	}
 	return root
@@ -119,54 +121,115 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// hyperfine stands for hyperfine: it writes "partial" into its exports and exits MOCK_STATUS
-// (its arguments appended to the file MOCK_ARGS, when set).
-const hyperfine = `#!/bin/sh
-[ -n "$MOCK_ARGS" ] && echo "$@" >>"$MOCK_ARGS"
-while [ $# -gt 0 ]; do
-  case $1 in --export-json|--export-markdown) echo partial >"$2"; shift;; esac
-  shift
-done
-exit "${MOCK_STATUS:-42}"
+// flaky prints its argument, but "wrong" from its FLAKY_AFTER-th run on (runs counted in the file
+// FLAKY_COUNT): a program that passes its trial and fails during the rounds.
+const flaky = `#!/bin/sh
+n=$(cat "$FLAKY_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo $n >"$FLAKY_COUNT"
+if [ -n "$FLAKY_AFTER" ] && [ $n -ge "$FLAKY_AFTER" ]; then echo wrong; else echo "$1"; fi
 `
+
+// benchJSON is the part of results-*.json the tests read.
+type benchJSON struct {
+	Metadata struct {
+		Tool           string
+		Seed           uint64
+		Rounds, Warmup int
+	}
+	Results []struct {
+		Name         string
+		Measurements []struct {
+			Round, Order int
+			Pad          int                     `json:"env_pad"`
+			Wall         struct{ Value float64 } `json:"time_wall_clock"`
+			Mem          struct{ Value float64 } `json:"memory_peak_resident"`
+		}
+	}
+}
+
+func readBench(t *testing.T, path string) benchJSON {
+	t.Helper()
+	var b benchJSON
+	if err := json.Unmarshal([]byte(read(t, path)), &b); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return b
+}
 
 func TestBench(t *testing.T) {
 	root := repo(t, "demo | 100 | 10 | go\n", map[string]string{
-		"algos/demo/bin/rust.run": "true\n",
-		"algos/demo/bin/go.run":   "true\n",
-		"mocks/hyperfine":         hyperfine,
+		"algos/demo/bin/rust.run":         "echo\n",
+		"algos/demo/bin/go.run":           "echo\n",
+		"algos/demo/bin/c.run":            "echo\n",
+		"algos/demo/bin/rust-eco.run":     "echo\n",
+		"algos/demo/bin/c-eco-single.run": "echo\n",
+		"mocks/flaky":                     flaky,
 	})
-	t.Setenv("PATH", root+"/mocks:"+os.Getenv("PATH"))
 	bin := filepath.Join(root, "algos/demo/bin")
+	res := filepath.Join(root, "results/demo") // the results, out of bin/
+	os.MkdirAll(res, 0o755)
 	exts := []string{"size", "slow", "model", "json", "md", "env", "stdout-sha256"}
 	for _, ext := range exts {
-		write(t, bin+"/results-multi."+ext, "archived\n")
+		write(t, res+"/results-multi."+ext, "archived\n")
 	}
-	// A failed measurement keeps the results of the last one, and stops.
-	if c := code("bench", "demo"); c != 42 {
-		t.Errorf("hyperfine failed: %d, want 42", c)
+	write(t, res+"/results-removed-cpu3.json", "archived\n") // a table since removed
+	// The previous results are erased first: a failed measurement leaves none, and stops.
+	for _, l := range []string{"rust", "c", "go"} {
+		write(t, bin+"/"+l+".run", "false\n")
 	}
-	for _, ext := range exts {
-		if read(t, bin+"/results-multi."+ext) != "archived\n" {
-			t.Errorf("results-multi.%s overwritten", ext)
-		}
+	if c := code("bench", "demo"); c != 2 {
+		t.Errorf("every program failed: %d, want 2", c)
 	}
-	if m, _ := filepath.Glob(bin + "/results-single.*"); m != nil {
-		t.Errorf("single table measured after a failure: %v", m)
+	if m, _ := filepath.Glob(res + "/*"); m != nil {
+		t.Errorf("previous results kept: %v", m)
 	}
-	t.Setenv("MOCK_STATUS", "0")
+	for _, l := range []string{"rust", "c", "go"} {
+		write(t, bin+"/"+l+".run", "echo\n")
+	}
+	t.Setenv("BENCH_RUNS", "5")
+	if c := code("bench", "demo"); c != 2 {
+		t.Errorf("BENCH_RUNS under 6: %d, want 2", c)
+	}
+	t.Setenv("BENCH_RUNS", "")
+	t.Setenv("BENCH_SEED", "7")
 	if c := code("bench", "demo"); c != 0 {
 		t.Fatalf("bench: %d", c)
 	}
-	for _, f := range []string{"multi.md", "multi.json", "single.md", "single.json"} {
-		if read(t, bin+"/results-"+f) != "partial\n" {
+	// 6 counted rounds after a warmup one, every program once per round, in an order drawn at random.
+	b := readBench(t, res+"/results-multi.json")
+	if b.Metadata.Tool != "bench" || b.Metadata.Seed != 7 || b.Metadata.Rounds != 6 || b.Metadata.Warmup != 1 || len(b.Results) != 2 {
+		t.Fatalf("metadata: %+v, %d programs", b.Metadata, len(b.Results))
+	}
+	firsts, pads := map[string]int{}, map[int]bool{}
+	for _, r := range b.Results {
+		if len(r.Measurements) != 6 {
+			t.Errorf("%s: %d runs, want 6", r.Name, len(r.Measurements))
+		}
+		for i, m := range r.Measurements {
+			if m.Round != i || m.Wall.Value <= 0 || m.Mem.Value <= 0 || m.Pad < 0 || m.Pad > maxPad {
+				t.Errorf("%s, run %d: %+v", r.Name, i, m)
+			}
+			if m.Order == 0 {
+				firsts[r.Name]++
+			}
+			pads[m.Pad] = true
+		}
+	}
+	if len(firsts) != 2 || len(pads) < 10 {
+		t.Errorf("order or padding not drawn at random: first of a round %v, %d paddings", firsts, len(pads))
+	}
+	for _, f := range []string{"multi.md", "single.md", "eco-multi.json", "eco-single.json", "multi.machine"} {
+		if !exists(res + "/results-" + f) {
 			t.Errorf("results-%s not written", f)
 		}
 	}
-	if read(t, bin+"/results-multi.size") != "args: 100\n" || read(t, bin+"/results-single.size") != "args: 10\n" {
+	if !strings.Contains(read(t, res+"/results-multi.md"), "6 manches (+1 d'échauffement)") {
+		t.Errorf("markdown:\n%s", read(t, res+"/results-multi.md"))
+	}
+	if read(t, res+"/results-multi.size") != "args: 100\n" || read(t, res+"/results-single.size") != "args: 10\n" ||
+		read(t, res+"/results-eco-multi.size") != "args: 100\n" || read(t, res+"/results-eco-single.size") != "args: 10\n" {
 		t.Error("sizes")
 	}
-	if !strings.Contains(read(t, bin+"/results-multi.env"), "TENOR_VT_STACK_RESERVE=512K\n") {
+	if !strings.Contains(read(t, res+"/results-multi.env"), "TENOR_VT_STACK_RESERVE=512K\n") {
 		t.Error("run environment")
 	}
 	// No program selected, or every one failed: nothing measured, nothing written.
@@ -178,6 +241,7 @@ func TestBench(t *testing.T) {
 			t.Errorf("FILTER=%s: %d, want 2", filter, c)
 		}
 	}
+	t.Setenv("FILTER", "")
 	// BENCH_EXPECTED is the output of the size measured (30), not of args.txt.
 	write(t, bin+"/rust.run", "echo\n")
 	write(t, root+"/algos/demo/args.txt", "4\n")
@@ -187,70 +251,80 @@ func TestBench(t *testing.T) {
 	if c := code("bench", "demo", "30"); c != 2 {
 		t.Errorf("other output: %d, want 2", c)
 	}
-	if read(t, bin+"/results-multi.size") != "args: 100\n" {
-		t.Error("results of a failed bench written")
+	// TABLE=multi erases only that table: the single one stays.
+	if exists(res+"/results-multi.size") || !exists(res+"/results-single.size") {
+		t.Error("TABLE=multi: results of multi kept, or of single erased")
 	}
 	t.Setenv("BENCH_EXPECTED", root+"/timed.expected")
 	if c := code("bench", "demo", "30"); c != 0 {
 		t.Fatalf("expected output: %d", c)
 	}
 	sum := sha256.Sum256([]byte("30\n"))
-	if read(t, bin+"/results-multi.size") != "args: 30\n" || read(t, bin+"/results-multi.stdout-sha256") != hex.EncodeToString(sum[:])+"\n" {
+	if read(t, res+"/results-multi.size") != "args: 30\n" || read(t, res+"/results-multi.stdout-sha256") != hex.EncodeToString(sum[:])+"\n" {
 		t.Error("results of the verified run")
 	}
-	// A run without a reference output does not keep the one of an earlier run.
-	t.Setenv("BENCH_EXPECTED", "")
-	if c := code("bench", "demo", "30"); c != 0 || read(t, bin+"/results-multi.stdout-sha256") != "" {
-		t.Errorf("unverified run: %d, %q", c, read(t, bin+"/results-multi.stdout-sha256"))
+	// A wrong output in a round, after a right one in the trial: the program leaves the table.
+	write(t, bin+"/c.run", root+"/mocks/flaky\n")
+	t.Setenv("FLAKY_COUNT", root+"/flaky-count")
+	t.Setenv("FLAKY_AFTER", "5")
+	if c := code("bench", "demo", "30"); c != 0 {
+		t.Fatalf("flaky program: %d", c)
 	}
-	// SMOKE: one run without warmup, into the usual results.
+	if b := readBench(t, res+"/results-multi.json"); len(b.Results) != 1 || b.Results[0].Name != "rust" {
+		t.Errorf("program with a wrong output kept: %+v", b.Results)
+	}
+	if f := read(t, res+"/results-multi.failed"); f != "c\toutput differs from the reference\n" {
+		t.Errorf("failed: %q", f)
+	}
+	t.Setenv("FLAKY_AFTER", "")
+	// A run without a reference output (its programs do not agree) does not keep the one of an earlier run.
+	write(t, bin+"/c.run", "echo x\n")
+	t.Setenv("BENCH_EXPECTED", "")
+	if c := code("bench", "demo", "30"); c != 0 || read(t, res+"/results-multi.stdout-sha256") != "" {
+		t.Errorf("unverified run: %d, %q", c, read(t, res+"/results-multi.stdout-sha256"))
+	}
+	// SMOKE: one round without warmup, into the usual results.
 	t.Setenv("SMOKE", "1")
-	t.Setenv("MOCK_ARGS", root+"/hyperfine-args")
 	if c := code("bench", "demo", "31"); c != 0 {
 		t.Fatalf("smoke: %d", c)
 	}
-	if args := read(t, root+"/hyperfine-args"); !strings.Contains(args, "--warmup 0 ") || !strings.Contains(args, "--runs 1 ") {
-		t.Errorf("smoke hyperfine arguments: %s", args)
+	if b := readBench(t, res+"/results-multi.json"); b.Metadata.Rounds != 1 || b.Metadata.Warmup != 0 || len(b.Results[0].Measurements) != 1 {
+		t.Errorf("smoke: %+v", b.Metadata)
 	}
-	if read(t, bin+"/results-multi.size") != "args: 31\n" {
+	if read(t, res+"/results-multi.size") != "args: 31\n" {
 		t.Error("smoke results not in the usual files")
 	}
-	// The same table again: up to date, hyperfine is not run; FORCE measures it anyway.
-	os.Remove(root + "/hyperfine-args")
-	if c := code("bench", "demo", "31"); c != 0 {
-		t.Fatalf("up to date: %d", c)
+}
+
+// TestHalfCheck: a threadring program whose time does not halve at n/2 (it prints its output
+// without doing the work) is left out (SPEC §9.1).
+func TestHalfCheck(t *testing.T) {
+	root := repo(t, "threadring | 100 | - | all\n", map[string]string{
+		"algos/threadring/bin/go.run":   "./mocks/work\n",
+		"algos/threadring/bin/java.run": "./mocks/fixed\n",
+		"mocks/work":                    "#!/bin/sh\nsleep $(($1/100)).$(($1%100/10))\necho done\n",
+		"mocks/fixed":                   "#!/bin/sh\nsleep 0.6\necho done\n",
+	})
+	t.Setenv("SMOKE", "1")
+	t.Setenv("BENCH_EXPECTED", "")
+	if c := code("bench", "threadring", "100"); c != 0 {
+		t.Fatalf("bench: %d", c)
 	}
-	if _, err := os.Stat(root + "/hyperfine-args"); err == nil {
-		t.Error("up-to-date table measured again")
-	}
-	t.Setenv("FORCE", "1")
-	if c := code("bench", "demo", "31"); c != 0 {
-		t.Fatalf("force: %d", c)
-	}
-	if _, err := os.Stat(root + "/hyperfine-args"); err != nil {
-		t.Error("FORCE did not measure the table")
-	}
-	t.Setenv("FORCE", "")
-	// Another setting (SMOKE off: 5 runs) measures it again.
-	os.Remove(root + "/hyperfine-args")
-	t.Setenv("SMOKE", "")
-	if c := code("bench", "demo", "31"); c != 0 {
-		t.Fatalf("settings changed: %d", c)
-	}
-	if _, err := os.Stat(root + "/hyperfine-args"); err != nil {
-		t.Error("table not measured again after a change of settings")
-	} else if !strings.Contains(read(t, root+"/hyperfine-args"), "--warmup 1 ") {
-		t.Error("no warmup run outside SMOKE")
+	res := filepath.Join(root, "results/threadring")
+	if f := read(t, res+"/results.failed"); f != "java\t"+halfWork+"\n" {
+		t.Errorf("failed: %q", f)
 	}
 }
 
 func TestCalibrate(t *testing.T) {
-	sizes := "pidigits | 3000 | - | all\nbinarytrees | 19 | 17 | zig-1\n"
+	sizes := "pidigits | 3000 | - | all\nbinarytrees | 19 | 17 | zig-1\nnbody | - | 100000 |\n"
 	root := repo(t, sizes, map[string]string{
-		"algos/pidigits/bin/rust-4.run":    "false\n",
-		"algos/binarytrees/bin/rust-5.run": "true\n",
-		"algos/binarytrees/bin/zig-1.run":  "false\n",
-		"mocks/pidigits":                   "#!/bin/sh\n[ \"$1\" -le 1000 ]\n",
+		"algos/pidigits/bin/rust-4.run":       "false\n",
+		"algos/binarytrees/bin/rust-5.run":    "true\n",
+		"algos/binarytrees/bin/zig-1.run":     "false\n",
+		"mocks/pidigits":                      "#!/bin/sh\n[ \"$1\" -le 1000 ]\n",
+		"algos/nbody/bin/rust-eco-single.run": "./mocks/nbody\n",
+		"mocks/nbody":                         "#!/bin/sh\n[ \"$1\" -le 250000 ]\n",
 	})
 	// A table without any program that runs: the sizes are kept.
 	for _, algo := range []string{"pidigits", "binarytrees"} {
@@ -268,6 +342,13 @@ func TestCalibrate(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^pidigits +\| 1000 +\| - +\| all +\| -$`).MatchString(read(t, root+"/bench-sizes.txt")) {
 		t.Errorf("sizes:\n%s", read(t, root+"/bench-sizes.txt"))
+	}
+	// Without a single program, the single size is calibrated on the eco-single ones.
+	if c := code("calibrate", "nbody"); c != 0 {
+		t.Fatalf("calibrate nbody: %d", c)
+	}
+	if !regexp.MustCompile(`(?m)^nbody +\| - +\| 250000 +\| +\| -$`).MatchString(read(t, root+"/bench-sizes.txt")) {
+		t.Errorf("eco-single sizes:\n%s", read(t, root+"/bench-sizes.txt"))
 	}
 }
 
@@ -313,5 +394,88 @@ func TestBuild(t *testing.T) {
 	code("build", "demo")
 	if stamp().Equal(before) {
 		t.Error("FORCE did not build again")
+	}
+}
+
+// The opt table measures with its programs the single and multi programs of their languages, as
+// witnesses (SPEC §5.4, "Jamais plus lent"), and checks each opt program against the fastest.
+func TestOptCheck(t *testing.T) {
+	sleep := func(s string) string { return "#!/bin/sh\nsleep " + s + "\necho x\n" }
+	root := repo(t, "demo | - | 10 | | 10\n", map[string]string{
+		"algos/demo/bin/rust-single.run": "./mocks/slow\n",
+		"algos/demo/bin/rust-opt.run":    "./mocks/fast\n", // faster: conforming
+		"algos/demo/bin/go-single.run":   "./mocks/mid\n",
+		"algos/demo/bin/go-opt.run":      "./mocks/mid\n", // as fast: not conforming
+		"algos/demo/bin/zig-single.run":  "./mocks/mid\n",
+		"algos/demo/bin/zig-opt.run":     "./mocks/mid\n", // as fast, but a listed copy
+		"algos/demo/bin/c-opt.run":       "./mocks/mid\n", // no witness
+		"algos/demo/bin/nim-single.run":  "./mocks/mid\n", // no opt program: no witness of anything
+		"opt-copies.txt":                 "# ALGO LABEL: reason\ndemo zig-opt: no family gains 3 % (JOURNAL.md, opt)\n",
+		"mocks/slow":                     sleep("0.3"),
+		"mocks/mid":                      sleep("0.2"),
+		"mocks/fast":                     sleep("0.1"),
+	})
+	t.Setenv("SMOKE", "1")
+	t.Setenv("TABLE", "opt")
+	t.Setenv("FILTER", "^rust-opt$|^go-opt$|^zig-opt$|^c-opt$") // the witnesses are measured whatever
+	if c := code("bench", "demo"); c != 0 {
+		t.Fatalf("bench: %d", c)
+	}
+	var doc struct {
+		Metadata struct {
+			Witnesses []string     `json:"witnesses"`
+			OptCheck  []optVerdict `json:"opt_check"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(read(t, root+"/results/demo/results-opt.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w := slices.Sorted(slices.Values(doc.Metadata.Witnesses))
+	if !slices.Equal(w, []string{"go-single", "rust-single", "zig-single"}) {
+		t.Errorf("witnesses %v", w)
+	}
+	got := map[string]optVerdict{}
+	for _, v := range doc.Metadata.OptCheck {
+		got[v.Program] = v
+	}
+	for label, want := range map[string]string{"rust-opt": "faster", "go-opt": "not-faster", "zig-opt": "copy", "c-opt": "no-witness"} {
+		if got[label].Status != want {
+			t.Errorf("%s: %+v, want %s", label, got[label], want)
+		}
+	}
+	if v := got["rust-opt"]; v.Witness != "rust-single" || v.Ratio > 0.5 || v.High >= 1 {
+		t.Errorf("rust-opt: %+v", v)
+	}
+	if md := read(t, root+"/results/demo/results-opt.md"); !strings.Contains(md, "`rust-single` (témoin, non classé)") || !strings.Contains(md, "non conforme") {
+		t.Errorf("markdown:\n%s", md)
+	}
+}
+
+// duel measures a candidate against the program in place on rounds of their own (SPEC §10,
+// point 2): the candidate wins only when faster and not tied.
+func TestDuel(t *testing.T) {
+	sleep := func(s string) string { return "#!/bin/sh\nsleep " + s + "\necho x\n" }
+	root := repo(t, "demo | 10 | 10 | |\n", map[string]string{
+		"algos/demo/bin/rust.run":     "./mocks/slow\n",
+		"algos/demo/bin/rust-2.run":   "./mocks/fast\n",
+		"algos/demo/bin/go.run":       "./mocks/fast\n",
+		"algos/demo/bin/go-2.run":     "./mocks/fast\n",
+		"algos/demo/bin/c.run":        "false\n",
+		"algos/demo/bin/c-2.run":      "./mocks/fast\n",
+		"algos/demo/bin/c-single.run": "./mocks/fast\n",
+		"mocks/slow":                  sleep("0.2"),
+		"mocks/fast":                  sleep("0.1"),
+	})
+	t.Setenv("SMOKE", "1")
+	for held, want := range map[string]string{"rust": "the candidate is faster: it replaces rust", "go": "tied", "c": "no verdict: the program in place was left out"} {
+		if c := code("duel", "demo", held, held+"-2"); c != 0 {
+			t.Fatalf("duel %s: %d", held, c)
+		}
+		if out := read(t, root+"/algos/demo/bin/duel-"+held+"-"+held+"-2.md"); !strings.Contains(out, "Verdict: "+want) {
+			t.Errorf("duel %s:\n%s", held, out)
+		}
+	}
+	if c := code("duel", "demo", "c-single", "c-2"); c != 2 {
+		t.Errorf("duel across tables: exit status %d, want 2", c)
 	}
 }

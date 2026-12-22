@@ -1,88 +1,324 @@
-# jsonparse, single-threaded, the plain algorithm of the single-thread table (see single/README.md),
-# Nim version: std/json trees (JsonNode).
-# Builds the document of n records (single/README.md), writes it once,
-# then parses the text 10 times into a tree and walks each tree; prints the size of the text and
-# the totals of the last walk.
-import std/[json, os, strutils]
+# jsonparse, table single (SPEC.md, annex A.5), Nim, no library. The program writes the document of
+# n records itself as compact JSON (members in alphabetical order, every string through an escaping
+# function, numbers in the standard library's shortest form), then 10 times: parses the text with
+# a hand-written recursive-descent parser (one proc per kind of value) into a tree of nodes
+# allocated one by one (`ref object`, an object variant; objects: seq of (key, node) pairs in text
+# order, arrays: seq of nodes, strings decoded into their own buffer), walks the tree recursively
+# and drops it (freed by ARC/ORC at the end of its scope). Prints the length of the text and the
+# counters summed over the 10 walks.
+import std/[os, parseutils, strutils, unicode]
+
+# ---- Writing the document ----
 
 type Gen = object
   state: uint64
 
 proc next(g: var Gen): uint64 =
+  ## state = state × 6364136223846793005 + 1442695040888963407 (mod 2^64), r = state >> 33.
   g.state = g.state * 6364136223846793005'u64 + 1442695040888963407'u64
   g.state shr 33
 
-# JsonNode objects keep the insertion order of their members.
-proc record(g: var Gen, i: uint64): JsonNode =
-  result = newJObject()
-  result["active"] = newJBool(g.next() mod 2 == 0)
-  result["big"] = newJInt(int64(g.next() mod 1000000007'u64) * 1000)
-  result["id"] = newJInt(int64(i))
-  result["name"] = newJString("user-" & $(g.next() mod 1000000))
-  var depth = newJObject()
-  depth["value"] = newJInt(int64(i mod 1000))
-  var nested = newJObject()
-  nested["depth"] = depth
-  result["nested"] = nested
-  result["note"] = newJString(if i mod 16 == 0: "line\n\"quoted\"\\end" else: "note " & $i)
-  var scores = newJArray()
+const hexDigits = "0123456789abcdef"
+
+proc putStr(b: var string, s: string) =
+  ## A JSON string: \" \\ \n \r \t, \u00xx for the other control characters.
+  b.add '"'
+  for c in s:
+    case c
+    of '"': b.add "\\\""
+    of '\\': b.add "\\\\"
+    of '\n': b.add "\\n"
+    of '\r': b.add "\\r"
+    of '\t': b.add "\\t"
+    of '\0' .. '\x08', '\x0B', '\x0C', '\x0E' .. '\x1F':
+      b.add "\\u00"
+      b.add hexDigits[ord(c) shr 4]
+      b.add hexDigits[ord(c) and 15]
+    else: b.add c
+  b.add '"'
+
+proc key(b: var string, before: char, name: string) =
+  ## The byte before a member ('{' or ','), its name and the colon.
+  b.add before
+  b.putStr name
+  b.add ':'
+
+proc record(b: var string, g: var Gen, i: int) =
+  ## Record i, each draw of the generator in writing order (the count of tags before the tags).
+  b.key('{', "active")
+  b.add(if g.next() mod 2 == 0: "true" else: "false")
+  b.key(',', "big")
+  b.add($(int64(g.next() mod 1000000007'u64) * 1000))
+  b.key(',', "id")
+  b.add($i)
+  b.key(',', "name")
+  b.putStr("user-" & $(g.next() mod 1000000'u64))
+  b.key(',', "nested")
+  b.key('{', "depth")
+  b.key('{', "value")
+  b.add($(i mod 1000))
+  b.add "}}"
+  b.key(',', "note")
+  b.putStr(if i mod 16 == 0: "line\n\"quoted\"\\end" else: "note " & $i)
+  b.key(',', "scores")
+  b.add '['
   for k in 0 ..< 4:
-    scores.add newJFloat(float64(2 * (g.next() mod 200000) + 1) / 4.0)
-  result["scores"] = scores
-  let count = g.next() mod 4
-  var tags = newJArray()
-  for k in 0'u64 ..< count:
-    tags.add newJString("t" & $(g.next() mod 50))
-  result["tags"] = tags
+    if k > 0: b.add ','
+    # $ of a float64: the shortest text that reads back the same double, without exponent here.
+    b.add($(float64(2'u64 * (g.next() mod 200000'u64) + 1'u64) / 4.0))
+  b.add ']'
+  b.key(',', "tags")
+  b.add '['
+  let count = int(g.next() mod 4'u64)
+  for k in 0 ..< count:
+    if k > 0: b.add ','
+    b.putStr("t" & $(g.next() mod 50'u64))
+  b.add "]}"
 
-proc build(n: uint64): JsonNode =
+proc document(n: int): string =
   var g = Gen(state: 42)
-  var records = newJArray()
-  for i in 0'u64 ..< n:
-    records.add g.record(i)
-  result = newJObject()
-  result["count"] = newJInt(int64(n))
-  result["records"] = records
+  result.key('{', "count")
+  result.add($n)
+  result.key(',', "records")
+  result.add '['
+  for i in 0 ..< n:
+    if i > 0: result.add ','
+    result.record(g, i)
+  result.add "]}"
 
-type Walk = object
-  objects, arrays, strings, stringBytes, trues: uint64
+# ---- The tree and its parser ----
+
+type
+  Kind = enum
+    kObject, kArray, kString, kInteger, kReal, kTrue, kFalse, kNull
+  Member = object
+    key: string
+    value: Node
+  Node = ref object  # a node, allocated one by one
+    case kind: Kind
+    of kObject: members: seq[Member]  # in text order, no hash table
+    of kArray: elems: seq[Node]
+    of kString: bytes: string         # decoded UTF-8, in a buffer of the raw length
+    of kInteger: integer: int64
+    of kReal: real: float64
+    of kTrue, kFalse, kNull: discard
+
+proc fail(i: int) {.noreturn.} =
+  quit("invalid JSON at byte " & $i)
+
+template byteAt(s: string, i: int): char =
+  ## The byte at i, '\0' past the end.
+  (if i < s.len: s[i] else: '\0')
+
+proc ws(s: string, i: var int) =
+  while byteAt(s, i) in {' ', '\t', '\n', '\r'}: inc i
+
+proc expect(s: string, i: var int, c: char) =
+  if byteAt(s, i) != c: fail(i)
+  inc i
+
+proc hex4(s: string, i: var int): int =
+  for _ in 0 ..< 4:
+    let c = byteAt(s, i)
+    var d = 0
+    case c
+    of '0' .. '9': d = ord(c) - ord('0')
+    of 'a' .. 'f': d = ord(c) - ord('a') + 10
+    of 'A' .. 'F': d = ord(c) - ord('A') + 10
+    else: fail(i)
+    result = result shl 4 or d
+    inc i
+
+proc parseString(s: string, i: var int): string =
+  ## The string at the current quote, decoded into a buffer of its raw length (the decoded text
+  ## is never longer); ends after the closing quote.
+  expect(s, i, '"')
+  var e = i
+  while true:
+    if e >= s.len: fail(e)  # the end of the text
+    case s[e]
+    of '"': break
+    of '\\': e += 2
+    of '\0' .. '\x1F': fail(e)  # a control character
+    else: inc e
+  result = newStringOfCap(e - i)
+  while i < e:
+    let c = s[i]
+    inc i
+    if c != '\\':
+      result.add c
+      continue
+    let esc = s[i]
+    inc i
+    case esc
+    of '"', '\\', '/': result.add esc
+    of 'b': result.add '\b'
+    of 'f': result.add '\f'
+    of 'n': result.add '\n'
+    of 'r': result.add '\r'
+    of 't': result.add '\t'
+    of 'u':
+      var cp = hex4(s, i)
+      if cp >= 0xD800 and cp < 0xDC00 and byteAt(s, i) == '\\' and byteAt(s, i + 1) == 'u':
+        let at = i
+        i += 2
+        let second = hex4(s, i)
+        if second >= 0xDC00 and second < 0xE000:
+          cp = 0x10000 + ((cp - 0xD800) shl 10) + (second - 0xDC00)
+        else:
+          i = at  # not a pair: that escape is read on its own
+      if cp >= 0xD800 and cp < 0xE000: fail(i)  # a lone surrogate
+      result.add Rune(cp)  # in UTF-8
+    else: fail(i - 1)
+  inc i  # the closing quote
+
+proc digits(s: string, i: var int) =
+  ## One digit or more.
+  if byteAt(s, i) notin {'0' .. '9'}: fail(i)
+  while byteAt(s, i) in {'0' .. '9'}: inc i
+
+const
+  minDiv10 = low(int64) div 10        # low(int64) = 10 * minDiv10 - lastDigit
+  lastDigit = -(low(int64) mod 10)    # 8
+
+proc parseNumber(s: string, i: var int): Node =
+  ## -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? : without '.', 'e' or 'E', an int64
+  ## accumulated digit by digit; else a real, converted by the standard library.
+  let start = i
+  let negative = byteAt(s, i) == '-'
+  if negative: inc i
+  var v = 0'i64  # built negative, so that low(int64) fits
+  var overflow = false
+  case byteAt(s, i)
+  of '0': inc i
+  of '1' .. '9':
+    while byteAt(s, i) in {'0' .. '9'}:
+      let d = int64(ord(s[i]) - ord('0'))
+      if v < minDiv10 or (v == minDiv10 and d > lastDigit):
+        overflow = true  # an error only if the number is an integer
+      else:
+        v = v * 10 - d
+      inc i
+  else: fail(i)
+  var isReal = false
+  if byteAt(s, i) == '.':
+    isReal = true
+    inc i
+    digits(s, i)
+  if byteAt(s, i) in {'e', 'E'}:
+    isReal = true
+    inc i
+    if byteAt(s, i) in {'+', '-'}: inc i
+    digits(s, i)
+  if isReal:
+    var x = 0.0
+    if parseFloat(s, x, start) != i - start: fail(start)
+    return Node(kind: kReal, real: x)
+  if overflow or (not negative and v == low(int64)): fail(i)  # beyond int64
+  result = Node(kind: kInteger, integer: (if negative: v else: -v))
+
+proc parseLiteral(s: string, i: var int, word: string, kind: Kind): Node =
+  if not s.continuesWith(word, i): fail(i)
+  i += word.len
+  result = Node(kind: kind)
+
+proc parseValue(s: string, i: var int): Node
+
+proc parseObject(s: string, i: var int): Node =
+  expect(s, i, '{')
+  result = Node(kind: kObject)
+  ws(s, i)
+  if byteAt(s, i) == '}':
+    inc i
+    return
+  while true:
+    ws(s, i)
+    let key = parseString(s, i)
+    ws(s, i)
+    expect(s, i, ':')
+    result.members.add Member(key: key, value: parseValue(s, i))
+    ws(s, i)
+    case byteAt(s, i)
+    of ',': inc i
+    of '}':
+      inc i
+      return
+    else: fail(i)
+
+proc parseArray(s: string, i: var int): Node =
+  expect(s, i, '[')
+  result = Node(kind: kArray)
+  ws(s, i)
+  if byteAt(s, i) == ']':
+    inc i
+    return
+  while true:
+    result.elems.add parseValue(s, i)
+    ws(s, i)
+    case byteAt(s, i)
+    of ',': inc i
+    of ']':
+      inc i
+      return
+    else: fail(i)
+
+proc parseValue(s: string, i: var int): Node =
+  ws(s, i)
+  case byteAt(s, i)
+  of '{': result = parseObject(s, i)
+  of '[': result = parseArray(s, i)
+  of '"': result = Node(kind: kString, bytes: parseString(s, i))
+  of 't': result = parseLiteral(s, i, "true", kTrue)
+  of 'f': result = parseLiteral(s, i, "false", kFalse)
+  of 'n': result = parseLiteral(s, i, "null", kNull)
+  of '-', '0' .. '9': result = parseNumber(s, i)
+  else: fail(i)
+
+proc parse(text: string): Node =
+  var i = 0
+  result = parseValue(text, i)
+  ws(text, i)
+  if i != text.len: fail(i)
+
+# ---- The walk ----
+
+type Counters = object
+  objects, arrays, strings, stringBytes, trues: int
   integers, quarters: int64
 
-proc visit(w: var Walk, v: JsonNode) =
-  case v.kind
-  of JObject:
-    inc w.objects
-    for key, value in v.pairs:
-      w.stringBytes += uint64(key.len)
-      w.visit(value)
-  of JArray:
-    inc w.arrays
-    for element in v.elems:
-      w.visit(element)
-  of JString:
-    inc w.strings
-    w.stringBytes += uint64(v.str.len)
-  of JInt:
-    w.integers += v.num
-  of JFloat:
-    w.quarters += int64(v.fnum * 4.0)
-  of JBool:
-    if v.bval:
-      inc w.trues
-  of JNull:
+proc visit(c: var Counters, n: Node) =
+  case n.kind
+  of kObject:
+    inc c.objects
+    for m in n.members:
+      c.stringBytes += m.key.len
+      c.visit(m.value)
+  of kArray:
+    inc c.arrays
+    for e in n.elems:
+      c.visit(e)
+  of kString:
+    inc c.strings
+    c.stringBytes += n.bytes.len
+  of kInteger:
+    c.integers += n.integer
+  of kReal:
+    c.quarters += int64(n.real * 4.0)  # the conversion truncates toward zero
+  of kTrue:
+    inc c.trues
+  of kFalse, kNull:
     discard
 
 proc main() =
-  let n = if paramCount() > 0: uint64(parseBiggestUInt(paramStr(1))) else: 1000'u64
-  let text = $build(n)
-  var last: Walk
-  for round in 0 ..< 10:
-    let tree = parseJson(text)
-    var w: Walk
-    w.visit(tree)
-    last = w
-  echo "bytes=", text.len, " objects=", last.objects, " arrays=", last.arrays, " strings=", last.strings,
-    " stringBytes=", last.stringBytes, " trues=", last.trues, " integers=", last.integers,
-    " quarters=", last.quarters
+  let n = if paramCount() > 0: parseInt(paramStr(1)) else: 1000
+  let text = document(n)
+  var c: Counters
+  for _ in 0 ..< 10:
+    let tree = parse(text)
+    c.visit(tree)
+    # the tree is freed here, at the end of its scope
+  echo "bytes=", 10 * text.len, " objects=", c.objects, " arrays=", c.arrays, " strings=", c.strings,
+    " stringBytes=", c.stringBytes, " trues=", c.trues, " integers=", c.integers,
+    " quarters=", c.quarters
 
 main()

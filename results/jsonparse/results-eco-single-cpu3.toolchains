@@ -1,0 +1,8 @@
+tenor	2026.12.41-linux	tenorc --backend=llvm, LLVM 23.1.7
+c	clang 23.1.7	OpenMP de LLVM ; gmp 6.3.0, zstd 1.5.7, json-glib 1.10.8, jansson 2.15.1, json-c 0.19, uthash 2.4.0
+rust	1.100.1	cargo 1.100.1
+zig	0.17.1	
+nim	2.4.4	GCC 16.2.0
+go	1.27.5	
+java	OpenJDK 27.0.1.1	Maven 3.10.3
+csharp	.NET 11.0.1	SDK 11.0.101

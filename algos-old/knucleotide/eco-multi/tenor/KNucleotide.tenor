@@ -1,0 +1,199 @@
+import tenor.io.IOException;
+import tenor.math.Numbers;
+import tenor.util.*;
+
+/**
+ * k-nucleotide, multithreaded, the plain algorithm of the multi-thread table (see
+ * multi/README.md): the single-thread algorithm, whose count of each length k is split into
+ * BENCH_CPU contiguous runs of positions, one thread per run (created then joined for every k),
+ * each counting into its own hash table; the main thread then adds the tables together.
+ * Standard hash table: tenor.util.HashMap<int64, int32>.
+ */
+public class KNucleotide {
+    static int64 code(uint8 c) {
+        if (c == 65) {
+            return 0;
+        }
+        if (c == 67) {
+            return 1;
+        }
+        if (c == 71) {
+            return 2;
+        }
+        return 3;
+    }
+
+    /** Adds the counts of an entry; merges one occurrence into the table. */
+    static final class Sum implements BiFunction<int32, int32, int32> {
+        Sum() {
+        }
+
+        public int32 apply(int32 current, int32 added) {
+            return current + added;
+        }
+    }
+
+    static void count(uint8[] seq, uint64 k, uint64 first, uint64 last, Map<int64, int32> table) {
+        Sum sum = new Sum();
+        for (uint64 i = first; i < last; i = i + 1) {
+            int64 key = 0;
+            for (uint64 j = 0; j < k; j = j + 1) {
+                key = key * 4 + code(seq[i + j]);
+            }
+            table.merge(key, 1, sum);
+        }
+    }
+
+    static final class Counter implements Runnable {
+        final uint8[] seq;
+        final uint64 k;
+        final uint64 first;
+        final uint64 last;
+        final Map<int64, int32> table;
+
+        Counter(uint8[] seq, uint64 k, uint64 first, uint64 last, Map<int64, int32> table) {
+            this.seq = seq;
+            this.k = k;
+            this.first = first;
+            this.last = last;
+            this.table = table;
+        }
+
+        public void run() {
+            count(seq, k, first, last, table);
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static uint64 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (uint64) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (uint64) Runtime.getRuntime().availableProcessors();
+    }
+
+    static Map<int64, int32> tableOf(uint8[] seq, uint64 len, uint64 k) throws InterruptedException {
+        uint64 positions = len >= k ? len - k + 1 : 0;
+        uint64 nt = threads();
+        Map<int64, int32>[] tables = new Map<int64, int32>[nt];
+        Thread[] running = new Thread[nt];
+        for (uint64 t = 0; t < nt; t = t + 1) {
+            tables[t] = new HashMap<int64, int32>(Equalities.forInt64());
+            running[t] = new Thread(new Counter(seq, k, positions * t / nt, positions * (t + 1) / nt, tables[t]));
+            running[t].start();
+        }
+        for (uint64 t = 0; t < nt; t = t + 1) {
+            running[t].join();
+        }
+        Sum sum = new Sum();
+        for (uint64 t = 1; t < nt; t = t + 1) {
+            for (MapEntry<int64, int32> e : tables[t].entriesView()) {
+                tables[0].merge(e.getKey(), e.getValue(), sum);
+            }
+        }
+        return tables[0];
+    }
+
+    static void frequencies(StringBuilder out, uint8[] seq, uint64 len, uint64 k) throws InterruptedException {
+        Map<int64, int32> table = tableOf(seq, len, k);
+        uint64 n = (uint64) table.size();
+        int64[] keys = new int64[n];
+        int32[] counts = new int32[n];
+        uint64 idx = 0;
+        for (MapEntry<int64, int32> e : table.entriesView()) {
+            keys[idx] = e.getKey();
+            counts[idx] = e.getValue();
+            idx = idx + 1;
+        }
+        // Insertion sort, by decreasing count then increasing key.
+        for (uint64 i = 1; i < n; i = i + 1) {
+            uint64 j = i;
+            while (j > 0 and (counts[j - 1] < counts[j] or (counts[j - 1] == counts[j] and keys[j - 1] > keys[j]))) {
+                int64 tk = keys[j];
+                keys[j] = keys[j - 1];
+                keys[j - 1] = tk;
+                int32 tc = counts[j];
+                counts[j] = counts[j - 1];
+                counts[j - 1] = tc;
+                j = j - 1;
+            }
+        }
+        fp64 total = (fp64) (len - k + 1);
+        String letters = "ACGT";
+        for (uint64 i = 0; i < n; i = i + 1) {
+            for (uint64 j = 0; j < k; j = j + 1) {
+                out.append(letters.charAt((uint64) ((keys[i] >> (int64) (2 * (k - 1 - j))) & 3)));
+            }
+            out.append(" ").append(Fixed.three(100.0 * (fp64) counts[i] / total)).append("\n");
+        }
+        out.append("\n");
+    }
+
+    static void occurrences(StringBuilder out, uint8[] seq, uint64 len, String motif) throws InterruptedException {
+        uint8[] m = motif.toUtf8();
+        Map<int64, int32> table = tableOf(seq, len, m.length);
+        int64 key = 0;
+        for (uint64 j = 0; j < m.length; j = j + 1) {
+            key = key * 4 + code(m[j]);
+        }
+        out.append(table.getOrDefault(key, 0)).append("\t").append(motif).append("\n");
+    }
+
+    public static void main(String[] args) throws IOException, InterruptedException {
+        uint8[] input = new uint8[65536];
+        uint64 size = 0;
+        while (true) {
+            if (size == input.length) {
+                input = Arrays.copyOf(input, input.length * 2);
+            }
+            (uint64 n, boolean end) = System.in.read(input, size, input.length - size);
+            if (end) {
+                break;
+            }
+            size = size + n;
+        }
+        uint8[] marker = ">THREE".toUtf8();
+        uint8[] seq = new uint8[size];
+        uint64 len = 0;
+        boolean inside = false;
+        uint64 pos = 0;
+        while (pos < size) {
+            uint64 end = pos;
+            while (end < size and input[end] != 10) {
+                end = end + 1;
+            }
+            if (input[pos] == 62) {
+                if (inside) {
+                    break;
+                }
+                inside = end - pos >= marker.length;
+                for (uint64 m = 0; inside and m < marker.length; m = m + 1) {
+                    inside = input[pos + m] == marker[m];
+                }
+            } else if (inside) {
+                for (uint64 i = pos; i < end; i = i + 1) {
+                    uint8 c = input[i];
+                    seq[len] = c >= 97 and c <= 122 ? (uint8) (c - 32) : c;
+                    len = len + 1;
+                }
+            }
+            pos = end + 1;
+        }
+        StringBuilder out = new StringBuilder();
+        frequencies(out, seq, len, 1);
+        frequencies(out, seq, len, 2);
+        String[] motifs = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"];
+        for (uint64 q = 0; q < motifs.length; q = q + 1) {
+            occurrences(out, seq, len, motifs[q]);
+        }
+        System.out.print(out.toString());
+        System.out.flush();
+    }
+}

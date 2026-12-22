@@ -2,7 +2,6 @@ package build
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"hash"
@@ -17,26 +16,22 @@ import (
 	"somebenchmark/bench/internal/ui"
 )
 
-// The rules of the builds: a change to them builds every program again.
-var (
-	//go:embed languages.go
-	languagesSource []byte
-	//go:embed build.go
-	buildSource []byte
-)
+// buildRules is the version of the build rules of this package (languages.go, build.go): increase
+// it with a change that alters what a program is built into (flags, steps, files), and every
+// program is built again. A change of messages or code layout leaves it alone.
+const buildRules = 3
 
 // examplePath is a file of the repository that a C build file names (examples/algos/...): shared
 // headers and sources outside the directory of the program.
 var examplePath = regexp.MustCompile(`examples/[^ ]+`)
 
 // Fingerprint is the SHA-256 of everything a build depends on: the files of the program (and those
-// its build file names), the version of its toolchain, the build rules of this package, the Tenor
-// compiler and JAVA_OPTS. A program whose ALGO/bin/LABEL.fp holds it is up to date.
+// its build file names), the version of its toolchain, the version of the build rules of this
+// package (buildRules), the Tenor compiler and JAVA_OPTS. A program whose ALGO/bin/LABEL.fp holds it is up to date.
 func (b *Builder) Fingerprint(p suite.Program, lang string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "lang %s\ntoolchain %s\ntenorc %s\njava %s\n", lang, b.Toolchains[lang], b.TenorC, strings.Join(b.JavaOpts, " "))
-	h.Write(languagesSource)
-	h.Write(buildSource)
+	fmt.Fprintf(h, "rules %d\n", buildRules)
 	hashTree(h, p.Dir, p.Dir)
 	for _, l := range lines(filepath.Join(p.Dir, "build")) {
 		for _, m := range examplePath.FindAllString(l, -1) {

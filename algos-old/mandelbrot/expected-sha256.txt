@@ -1,0 +1,4 @@
+# SHA-256 of the standard output at each benchmark size (make verify, make bench): recorded
+# the first time most programs of a size agree on an output; every program must then print it.
+args: 4000	d7c903ec07c9bbbb7747b58cd1f174d7ba88b61ad172fb306288bd0fe9140a07
+args: 2000	42444f9a249913b9fa01fde926562f8c2d9ea862d1ff7a219056e9a7dcf5d404

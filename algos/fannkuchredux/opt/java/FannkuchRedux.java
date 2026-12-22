@@ -1,65 +1,74 @@
-// fannkuch-redux, optimized table (see algos/OPT.md): the algorithm of the multi-thread table,
-// the n! permutations, in the counting order of the single-thread program, cut into 16 blocks of
-// indices per thread and run by a fixed pool of BENCH_CPU threads (ExecutorService, dynamic
-// chunks); each block rebuilds the generator state at its start (factorial number system).
+// fannkuch-redux, opt table (SPEC.md §5.4, annex A.3): the single's algorithm and arrays (each
+// permutation copied into perm and flipped element by element, int[16] arrays), with family 1 only,
+// a dynamic split: the n! permutations, numbered in the single's counting order, are cut into 256
+// blocks of contiguous indices per thread, which T = BENCH_CPU java.lang.Thread take one after the
+// other from an AtomicLong, so that a thread done early takes the blocks left. Each block rebuilds
+// the generator state at its first index (factorial number system), as the multi does; the sign of
+// a permutation's flips in the checksum follows its global index, and the integer sums make the
+// output independent of the split. The other families have nothing to give in Java: no value
+// types, no inlining or aliasing control, already primitive arrays, and no standard arena.
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class FannkuchRedux {
-    static void block(int n, long first, long last, long[] checksums, int[] flipsOut, int slot) {
-        long checksum = 0;
-        int maxFlips = 0;
-        if (first < last) {
-            int[] perm = new int[16], perm1 = new int[16], count = new int[16];
-            for (int i = 0; i < n; i++) perm1[i] = i;
-            long idx = first, f = 1;
-            for (int i = 1; i < n; i++) f *= i;
-            for (int i = n - 1; i > 0; i--) {
-                long d = idx / f;
-                idx %= f;
-                count[i] = i + 1 - (int) d;
-                for (long s = 0; s < d; s++) {
-                    int p0 = perm1[0];
-                    for (int j = 0; j < i; j++) perm1[j] = perm1[j + 1];
-                    perm1[i] = p0;
-                }
-                f /= i;
-            }
-            int r = 1;
-            for (long p = first; ; p++) {
-                System.arraycopy(perm1, 0, perm, 0, n);
-                int flips = 0, k;
-                while ((k = perm[0]) != 0) {
-                    int k2 = (k + 1) >> 1;
-                    for (int i = 0; i < k2; i++) {
-                        int t = perm[i];
-                        perm[i] = perm[k - i];
-                        perm[k - i] = t;
-                    }
-                    flips++;
-                }
-                if (flips > maxFlips) maxFlips = flips;
-                checksum += p % 2 == 0 ? flips : -flips;
-                if (p + 1 == last) break;
-                while (true) {
-                    int p0 = perm1[0];
-                    for (int i = 0; i < r; i++) perm1[i] = perm1[i + 1];
-                    perm1[r] = p0;
-                    if (--count[r] > 0) break;
-                    r++;
-                }
-                while (r != 1) {
-                    count[r - 1] = r;
-                    r--;
-                }
-            }
-        }
-        checksums[slot] = checksum;
-        flipsOut[slot] = maxFlips;
+    record Result(long checksum, int maxFlips) {}
+
+    static long factorial(int n) {
+        long f = 1;
+        for (int i = 2; i <= n; i++) f *= i;
+        return f;
     }
 
+    // bloc(first, last) of the annex (multi table): the permutations of indices first .. last-1.
+    static Result block(int n, long first, long last) {
+        long checksum = 0;
+        int maxFlips = 0;
+        if (first >= last) return new Result(checksum, maxFlips);
+        int[] perm = new int[16], perm1 = new int[16], count = new int[16];
+        for (int i = 0; i < n; i++) perm1[i] = i;
+        long idx = first, f = factorial(n - 1);
+        for (int i = n - 1; i >= 1; i--) {
+            long d = idx / f;
+            idx %= f;
+            count[i] = i + 1 - (int) d;
+            for (long s = 0; s < d; s++) {
+                int p0 = perm1[0];
+                for (int j = 0; j < i; j++) perm1[j] = perm1[j + 1];
+                perm1[i] = p0;
+            }
+            f /= i;
+        }
+        int r = 1;
+        for (long p = first; ; p++) {
+            System.arraycopy(perm1, 0, perm, 0, n);
+            int flips = 0;
+            for (int k = perm[0]; k != 0; k = perm[0]) {
+                for (int i = 0, h = (k + 1) / 2; i < h; i++) {
+                    int t = perm[i];
+                    perm[i] = perm[k - i];
+                    perm[k - i] = t;
+                }
+                flips++;
+            }
+            maxFlips = Math.max(maxFlips, flips);
+            checksum += p % 2 == 0 ? flips : -flips;
+            if (p + 1 == last) return new Result(checksum, maxFlips);
+            while (true) {
+                int p0 = perm1[0];
+                for (int i = 0; i < r; i++) perm1[i] = perm1[i + 1];
+                perm1[r] = p0;
+                count[r]--;
+                if (count[r] > 0) break;
+                r++;
+            }
+            while (r != 1) {
+                count[r - 1] = r;
+                r--;
+            }
+        }
+    }
+
+    // T: BENCH_CPU when it holds a positive integer, else the number of logical processors.
     static int threads() {
         try {
             int t = Integer.parseInt(System.getenv("BENCH_CPU"));
@@ -72,24 +81,35 @@ public final class FannkuchRedux {
     public static void main(String[] args) throws InterruptedException {
         int n = args.length > 0 ? Integer.parseInt(args[0]) : 11;
         int nt = threads();
-        long total = 1;
-        for (int i = 2; i <= n; i++) total *= i;
-        int blocks = nt * 16;
-        long[] checksums = new long[blocks];
-        int[] flips = new int[blocks];
-        ExecutorService pool = Executors.newFixedThreadPool(nt);
-        for (int b = 0; b < blocks; b++) {
-            long first = total * b / blocks, last = total * (b + 1) / blocks;
-            int slot = b;
-            pool.execute(() -> block(n, first, last, checksums, flips, slot));
+        long total = factorial(n);
+        // 256 blocks per thread: the threads end within one block (1/256 of a share) of each other,
+        // and rebuilding the state at a block start costs only a few hundred moves.
+        long blocks = 256L * nt;
+        AtomicLong next = new AtomicLong();
+        Result[] results = new Result[nt];
+        Thread[] running = new Thread[nt];
+        for (int t = 0; t < nt; t++) {
+            int slot = t;
+            running[t] = new Thread(() -> {
+                long c = 0;
+                int m = 0;
+                while (true) {
+                    long b = next.getAndIncrement();
+                    if (b >= blocks) break;
+                    Result res = block(n, total * b / blocks, total * (b + 1) / blocks);
+                    c += res.checksum();
+                    m = Math.max(m, res.maxFlips());
+                }
+                results[slot] = new Result(c, m);
+            });
+            running[t].start();
         }
-        pool.shutdown();
-        pool.awaitTermination(1, TimeUnit.DAYS);
         long checksum = 0;
         int maxFlips = 0;
-        for (int b = 0; b < blocks; b++) {
-            checksum += checksums[b];
-            maxFlips = Math.max(maxFlips, flips[b]);
+        for (int t = 0; t < nt; t++) {
+            running[t].join();
+            checksum += results[t].checksum();
+            maxFlips = Math.max(maxFlips, results[t].maxFlips());
         }
         System.out.print(checksum + "\nPfannkuchen(" + n + ") = " + maxFlips + "\n");
     }

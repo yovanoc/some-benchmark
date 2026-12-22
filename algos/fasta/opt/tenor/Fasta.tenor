@@ -1,24 +1,24 @@
-import tenor.math.Numbers;
-import tenor.util.concurrent.Callable;
-import tenor.util.concurrent.Future;
-import tenor.util.concurrent.TaskFailedException;
-import tenor.util.concurrent.ThreadPool;
+// fasta, opt table (SPEC.md §5.4, annex A.4): the single program's algorithm and output (one
+// generator stepped once per nucleotide in output order, a linear search in the cumulative
+// probabilities), with standard threads in a free split (family 1). The random sequences go by
+// blocks of 16384 lines of 60, in a pipeline whose three stages run at once: one thread draws block
+// k+1, the main thread writes block k-1 in one write through System.out, and every thread that is
+// free chooses the nucleotides of block k, taking the next run of 256 lines from an atomic counter
+// (AtomicInt64). The generator, sequential, sets the pace; in the multi program the search and the
+// write wait for it, here they run beside it. At most BENCH_CPU threads (Thread), created then
+// joined for each block; with one, the stages run in turn on the main thread. The ALU repeat stays
+// on the main thread, line by line.
 
-/**
- * fasta, optimized table (see algos/OPT.md): the algorithm of the multi-thread table, the
- * single-thread algorithm by blocks of 1024 lines; for each block the main thread steps the linear
- * congruential generator once per nucleotide, a ThreadPool of BENCH_CPU threads (contiguous runs of
- * lines, no thread created per block) choose the nucleotides by the linear search of the single
- * program, then the main thread writes the block. The alphabet is an array of structs (Symbol:
- * cumulative probability and letter, new<aos>, memory layout of the optimized table): the search
- * finds the letter in the record it compares.
- */
+import tenor.math.Numbers;
+import tenor.util.concurrent.AtomicInt64;
+
 public class Fasta {
     static final uint32 IM = 139968;
     static final uint32 IA = 3877;
     static final uint32 IC = 29573;
     static final int32 LINE = 60;
-    static final int32 BLOCK_LINES = 1024;
+    static final int32 BLOCK = 16384 * 60;
+    static final int32 RUN_LINES = 256;
     static uint32 seed = 42;
 
     static final String ALU =
@@ -53,43 +53,6 @@ public class Fasta {
         }
     }
 
-    static final class Lines implements Callable<int32> {
-        final fp64[] r;
-        final uint8[] block;
-        final Symbol[] table;
-        final int32 m;
-        final int32 first;
-        final int32 last;
-
-        Lines(fp64[] r, uint8[] block, Symbol[] table, int32 m, int32 first, int32 last) {
-            this.r = r;
-            this.block = block;
-            this.table = table;
-            this.m = m;
-            this.first = first;
-            this.last = last;
-        }
-
-        public int32 call() {
-            int32 k = (int32) table.length;
-            for (int32 l = first; l < last; l = l + 1) {
-                int32 start = l * LINE;
-                int32 n = m - start < LINE ? m - start : LINE;
-                int32 at = l * (LINE + 1);
-                for (int32 i = 0; i < n; i = i + 1) {
-                    fp64 x = r[start + i];
-                    int32 j = 0;
-                    while (j < k - 1 and x >= table[j].cumulative) {
-                        j = j + 1;
-                    }
-                    block[at + i] = table[j].symbol;
-                }
-                block[at + n] = (uint8) 10;
-            }
-            return last - first;
-        }
-    }
-
     /** BENCH_CPU when it holds a positive number, else the logical processors available. */
     static int32 threads() {
         String value = System.getenv("BENCH_CPU");
@@ -105,46 +68,152 @@ public class Fasta {
         return (int32) Runtime.getRuntime().availableProcessors();
     }
 
-    static void random(String header, String symbolText, fp64[] probabilities, int32 count) throws InterruptedException, TaskFailedException {
-        uint8[] symbols = symbolText.toUtf8();
-        int32 k = (int32) symbols.length;
-        Symbol[] table = new<aos> Symbol[(uint64) k];
-        fp64 sum = 0.0;
-        for (int32 i = 0; i < k; i = i + 1) {
-            sum = sum + probabilities[i];
-            table[i] = new Symbol(sum, symbols[i]);
-        }
-        System.out.print(header);
-        int32 nt = threads();
-        fp64[] r = new fp64[(uint64) (BLOCK_LINES * LINE)];
-        uint8[] block = new uint8[(uint64) (BLOCK_LINES * (LINE + 1))];
-        Future<int32>[] running = new Future<int32>[(uint64) nt];
-        try (ThreadPool pool = new ThreadPool((uint64) nt, (uint64) nt)) {
-        while (count > 0) {
-            int32 m = count < BLOCK_LINES * LINE ? count : BLOCK_LINES * LINE;
-            int32 nl = (m + LINE - 1) / LINE;
-            for (int32 i = 0; i < m; i = i + 1) {
-                r[i] = randomNext();
-            }
-            for (int32 t = 0; t < nt; t = t + 1) {
-                running[t] = pool.<int32>submit(new Lines(r, block, table, m, nl * t / nt, nl * (t + 1) / nt));
-            }
-            for (int32 t = 0; t < nt; t = t + 1) {
-                running[t].get();
-            }
-            System.out.write(block, 0, (uint64) (m + nl));
-            count = count - m;
-        }
+    static void draw(fp64[] r, int32 n) {
+        for (int32 i = 0; i < n; i = i + 1) {
+            r[i] = randomNext();
         }
     }
 
-    public static void main(String[] args) throws InterruptedException, TaskFailedException {
+    /**
+     * Block k: its m draws r and its text of L lines of 61 bytes, cut into runs of RUN_LINES lines
+     * that the threads take one by one; next and nextM: where the drawing thread puts block k+1.
+     */
+    static final class Block {
+        final fp64[] r;
+        final uint8[] text;
+        final fp64[] cumulative;
+        final uint8[] symbols;
+        final int32 m;
+        final int32 lines;
+        final int32 runs;
+        final AtomicInt64 taken = new AtomicInt64(0);
+        final fp64[] next;
+        final int32 nextM;
+
+        Block(fp64[] r, uint8[] text, fp64[] cumulative, uint8[] symbols, int32 m, fp64[] next, int32 nextM) {
+            this.r = r;
+            this.text = text;
+            this.cumulative = cumulative;
+            this.symbols = symbols;
+            this.m = m;
+            this.lines = (m + LINE - 1) / LINE;
+            this.runs = (lines + RUN_LINES - 1) / RUN_LINES;
+            this.next = next;
+            this.nextM = nextM;
+        }
+
+        void search() {
+            int32 k = (int32) symbols.length;
+            while (true) {
+                int32 run = (int32) (taken.addAndGet(1) - 1);
+                if (run >= runs) {
+                    return;
+                }
+                int32 last = (run + 1) * RUN_LINES < lines ? (run + 1) * RUN_LINES : lines;
+                for (int32 l = run * RUN_LINES; l < last; l = l + 1) {
+                    int32 start = l * LINE;
+                    int32 n = m - start < LINE ? m - start : LINE;
+                    int32 at = l * (LINE + 1);
+                    for (int32 i = 0; i < n; i = i + 1) {
+                        fp64 x = r[start + i];
+                        int32 j = 0;
+                        while (j < k - 1 and x >= cumulative[j]) {
+                            j = j + 1;
+                        }
+                        text[at + i] = symbols[j];
+                    }
+                    text[at + n] = (uint8) 10;
+                }
+            }
+        }
+    }
+
+    /** A thread that searches in a block. */
+    static final class Searcher implements Runnable {
+        final Block block;
+
+        Searcher(Block block) {
+            this.block = block;
+        }
+
+        public void run() {
+            block.search();
+        }
+    }
+
+    /** The thread that draws block k+1, then searches in block k with the others. */
+    static final class Drawer implements Runnable {
+        final Block block;
+
+        Drawer(Block block) {
+            this.block = block;
+        }
+
+        public void run() {
+            draw(block.next, block.nextM);
+            block.search();
+        }
+    }
+
+    static void random(String header, String symbolText, fp64[] probabilities, int32 count, int32 nt) throws InterruptedException {
+        uint8[] symbols = symbolText.toUtf8();
+        int32 k = (int32) symbols.length;
+        fp64[] cumulative = new fp64[(uint64) k];
+        fp64 sum = 0.0;
+        for (int32 i = 0; i < k; i = i + 1) {
+            sum = sum + probabilities[i];
+            cumulative[i] = sum;
+        }
+        System.out.print(header);
+        int32 size = count < BLOCK ? count : BLOCK;
+        int32 bytes = size + (size + LINE - 1) / LINE;
+        fp64[] r = new fp64[(uint64) size];
+        fp64[] rNext = new fp64[(uint64) size];
+        uint8[] text = new uint8[(uint64) bytes];
+        uint8[] textPrev = new uint8[(uint64) bytes];
+        Thread[] running = new Thread[(uint64) nt];
+        int32 prev = 0;
+        draw(r, size);
+        int32 start = 0;
+        while (start < count) {
+            int32 m = count - start < BLOCK ? count - start : BLOCK;
+            int32 left = count - start - m;
+            Block b = new Block(r, text, cumulative, symbols, m, rNext, left < BLOCK ? left : BLOCK);
+            if (nt > 1) {
+                running[1] = new Thread(new Drawer(b));
+                running[1].start();
+                for (int32 t = 2; t < nt; t = t + 1) {
+                    running[t] = new Thread(new Searcher(b));
+                    running[t].start();
+                }
+            } else {
+                draw(b.next, b.nextM);
+            }
+            System.out.write(textPrev, 0, (uint64) prev);
+            b.search();
+            for (int32 t = 1; t < nt; t = t + 1) {
+                running[t].join();
+            }
+            fp64[] rt = r;
+            r = rNext;
+            rNext = rt;
+            uint8[] tt = text;
+            text = textPrev;
+            textPrev = tt;
+            prev = m + b.lines;
+            start = start + m;
+        }
+        System.out.write(textPrev, 0, (uint64) prev);
+    }
+
+    public static void main(String[] args) throws InterruptedException {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 1000;
+        int32 nt = threads();
         repeat(">ONE Homo sapiens alu\n", n * 2);
         random(">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
-            [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02], n * 3);
+            [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02], n * 3, nt);
         random(">THREE Homo sapiens frequency\n", "acgt",
-            [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], n * 5);
+            [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], n * 5, nt);
         System.out.flush();
     }
 }

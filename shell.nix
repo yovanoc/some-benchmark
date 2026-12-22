@@ -5,7 +5,8 @@
 # les télécharge, vérifie leur somme officielle, les épingle et prépare cet environnement.
 # tenorc n'a pas de téléchargement public : SDK dans /opt/tenor-sdk (binaire générique, il faut
 # programs.nix-ld.enable = true dans la configuration NixOS). TENORC=/chemin/tenorc pour un autre.
-# Les bibliothèques C (pcre2, gmp, apr, zstd, libuv) et les outils des scripts viennent de nixpkgs.
+# Les bibliothèques C (gmp, zstd, json-glib, jansson, json-c, uthash ;
+# pcre2 et apr des anciens programmes) et les outils des scripts viennent de nixpkgs.
 { pkgs ? import <nixpkgs> {} }:
 let
   pin = (builtins.fromJSON (builtins.readFile ./toolchains.json));
@@ -140,7 +141,7 @@ pkgs.mkShell {
     rust.cargo rust.rustc m4
     zig nim go jdk maven dotnet
   ];
-  buildInputs = with pkgs; [ gmp pcre2 apr zstd libuv ];
+  buildInputs = with pkgs; [ gmp pcre2 apr zstd json-glib jansson json_c uthash ];
   shellHook = ''
     export JAVA_HOME=${jdk}
     export DOTNET_ROOT=${dotnet}/share/dotnet

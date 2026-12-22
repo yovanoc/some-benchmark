@@ -1,11 +1,12 @@
-// binary-trees, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, the trees of each depth shared between BENCH_CPU goroutines
-// (contiguous blocks, sync.WaitGroup) for every depth; each node a heap allocation of the Go
-// runtime (garbage collector, default settings).
+// binarytrees, multi table (SPEC.md, annex A.2): the single's algorithm and trees (one allocation
+// of the Go runtime per node, &Node{}, the node before its children, each tree dropped as soon as
+// it is checked). The stretch tree and the long-lived tree are made on the main goroutine; the
+// 2^(maxD - d + minD) trees of each depth are split into T contiguous static blocks, goroutine t
+// making it*(t+1)/T - it*t/T of them, on T goroutines created then waited for (sync.WaitGroup) at
+// every depth. T = BENCH_CPU, else the number of logical processors.
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"runtime"
@@ -17,11 +18,11 @@ type Node struct {
 	left, right *Node
 }
 
-func bottomUp(depth int) *Node {
+func makeTree(d int) *Node {
 	n := &Node{}
-	if depth > 0 {
-		n.left = bottomUp(depth - 1)
-		n.right = bottomUp(depth - 1)
+	if d > 0 {
+		n.left = makeTree(d - 1)
+		n.right = makeTree(d - 1)
 	}
 	return n
 }
@@ -43,38 +44,38 @@ func threads() int64 {
 func main() {
 	n := 21
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	nt := threads()
-	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
 	minDepth := 4
 	maxDepth := max(minDepth+2, n)
 	stretch := maxDepth + 1
-	fmt.Fprintf(out, "stretch tree of depth %d\t check: %d\n", stretch, check(bottomUp(stretch)))
-	longLived := bottomUp(maxDepth)
+
+	fmt.Printf("stretch tree of depth %d\t check: %d\n", stretch, check(makeTree(stretch)))
+
+	longLived := makeTree(maxDepth)
 	for d := minDepth; d <= maxDepth; d += 2 {
-		iterations := int64(1) << (maxDepth - d + minDepth)
+		it := int64(1) << (maxDepth - d + minDepth)
 		checks := make([]int64, nt)
 		var wg sync.WaitGroup
-		for t := int64(0); t < nt; t++ {
-			count := iterations*(t+1)/nt - iterations*t/nt
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for t := range nt {
+			wg.Go(func() {
 				var c int64
-				for i := int64(0); i < count; i++ {
-					c += check(bottomUp(d))
+				for range it*(t+1)/nt - it*t/nt {
+					c += check(makeTree(d))
 				}
 				checks[t] = c
-			}()
+			})
 		}
 		wg.Wait()
 		var c int64
-		for _, x := range checks {
-			c += x
+		for _, ct := range checks {
+			c += ct
 		}
-		fmt.Fprintf(out, "%d\t trees of depth %d\t check: %d\n", iterations, d, c)
+		fmt.Printf("%d\t trees of depth %d\t check: %d\n", it, d, c)
 	}
-	fmt.Fprintf(out, "long lived tree of depth %d\t check: %d\n", maxDepth, check(longLived))
+	fmt.Printf("long lived tree of depth %d\t check: %d\n", maxDepth, check(longLived))
 }

@@ -1,7 +1,9 @@
-// mandelbrot, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-// each pixel iterated on its own in scalar 64-bit floating point, at most 50 iterations with an
-// escape test after each one, 8 pixels packed per byte, each row written through a BufWriter of
-// the standard library (default capacity).
+// mandelbrot, langage pur, single (SPEC.md, annex A.8): an n x n bitmap of the Mandelbrot set,
+// written as a binary PBM. Each pixel c = (x * inv - 1.5, y * inv - 1.0), inv = 2 / n, is iterated
+// on its own in scalar 64-bit floating point, z = z^2 + c from z = 0, at most 50 times, with the
+// escape test after each iteration; a pixel still inside sets its bit in the row (leftmost pixel in
+// the most significant bit). One thread; each row goes through the standard BufWriter (default
+// capacity) as soon as it is computed.
 
 use std::io::{self, BufWriter, Write};
 
@@ -12,8 +14,7 @@ fn main() -> io::Result<()> {
     let row_bytes = (n + 7) / 8;
     let inv = 2.0 / n as f64;
     let mut row = vec![0u8; row_bytes];
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out = BufWriter::new(io::stdout().lock());
     write!(out, "P4\n{} {}\n", n, n)?;
     for y in 0..n {
         let ci = y as f64 * inv - 1.0;

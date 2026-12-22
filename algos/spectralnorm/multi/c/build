@@ -1,0 +1,1 @@
+clang -ffp-contract=off -pthread {src} -o {exe} -lm

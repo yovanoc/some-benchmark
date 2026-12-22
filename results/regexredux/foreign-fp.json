@@ -1,0 +1,10 @@
+{
+ "c-eco-single": "14fcfc0896a05cbeecea9358fb916130997d366da25c283322feb74daf1b7225",
+ "csharp-eco-single": "ee3cc1b3289c1b84c8e0f8fba96fc4fb6b663d250be51a2c3776bd14fbce01a9",
+ "go-eco-single": "d50f45bb545f7ea0b80e7081a0cb3410a74fc8dfbeaee1d1d821ebe4029a5805",
+ "java-eco-single": "315e66a6b3b52e21fdeb8b4f1d5681e940b3edcb8a3804d429b078d1ced4c912",
+ "nim-eco-single": "7b9b9cc7fe38147dbcc8f94217c218d4928510c9e92d7969fd6aea6ebab9a91f",
+ "rust-eco-single": "a26de004e97103beecf1f37d0ed865b022f0099a438a5b450b7641bafb70dc68",
+ "tenor-eco-single": "34a045f83c8691eda16b5a807365bd337b72c3c2ce49ab11e2a85f4350c94446",
+ "zig-eco-single": "ec49d816360ea9ccefb8d79f5fbd245d9441f34e856e211c5efa748276c40862"
+}

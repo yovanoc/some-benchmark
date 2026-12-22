@@ -1,0 +1,149 @@
+import tenor.math.Numbers;
+import tenor.util.concurrent.AtomicInt64;
+
+/**
+ * binary-trees, optimized table (see algos/OPT.md): the single-thread algorithm, with
+ * - the trees of every depth spread over BENCH_CPU Threads that take chunks from an atomic
+ *   counter (dynamic chunks);
+ * - the nodes of each tree allocated in a region opened for that tree and released as a whole
+ *   once the tree is checked (region, new<region(r)>), in place of one reference-counted heap
+ *   object per node.
+ */
+public class BinaryTrees {
+    static final class Node {
+        Node left;
+        Node right;
+    }
+
+    /** Bytes reserved per node in a region: the object and its header, rounded up. */
+    static final int64 NODE_BYTES = 64;
+
+    static Node make(region r, int32 depth) {
+        Node n = new<region(r)> Node();
+        if (depth > 0) {
+            n.left = make(region r, depth - 1);
+            n.right = make(region r, depth - 1);
+        }
+        return n;
+    }
+
+    static int64 check(Node n) {
+        if (n.left == None) {
+            return 1;
+        }
+        return 1 + check(n.left) + check(n.right);
+    }
+
+    /** Builds a tree of the given depth in its own region and returns its check. */
+    static int64 checkTree(int32 depth) {
+        int64 bytes = ((((int64) 1) << (depth + 1)) * NODE_BYTES) + 4096;
+        region (tree, bytes) {
+            return check(make(region tree, depth));
+        }
+    }
+
+    static final class Worker implements Runnable {
+        final int32[] chunkDepth;
+        final int64[] chunkCount;
+        final AtomicInt64 next;
+        final int64[] checks;
+        final int32 minDepth;
+
+        Worker(int32[] chunkDepth, int64[] chunkCount, AtomicInt64 next, int64[] checks, int32 minDepth) {
+            this.chunkDepth = chunkDepth;
+            this.chunkCount = chunkCount;
+            this.next = next;
+            this.checks = checks;
+            this.minDepth = minDepth;
+        }
+
+        public void run() {
+            while (true) {
+                int64 i = next.addAndGet(1) - 1;
+                if (i >= (int64) chunkCount.length) {
+                    return;
+                }
+                int32 k = chunkDepth[i];
+                int32 d = minDepth + 2 * k;
+                int64 c = 0;
+                for (int64 j = 0; j < chunkCount[i]; j = j + 1) {
+                    c = c + checkTree(d);
+                }
+                checks[i] = c;
+            }
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static int32 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (int32) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (int32) Runtime.getRuntime().availableProcessors();
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 21;
+        int32 nt = threads();
+        int32 minDepth = 4;
+        int32 maxDepth = n < minDepth + 2 ? minDepth + 2 : n;
+        int32 stretch = maxDepth + 1;
+        System.out.println("stretch tree of depth " + stretch + "\t check: " + checkTree(stretch));
+        region (lived, ((((int64) 1) << (maxDepth + 1)) * NODE_BYTES) + 4096) {
+            Node longLived = make(region lived, maxDepth);
+            int32 nd = (maxDepth - minDepth) / 2 + 1;
+            int64 nchunks = 0;
+            for (int32 k = 0; k < nd; k = k + 1) {
+                int64 it = ((int64) 1) << (maxDepth - (minDepth + 2 * k) + minDepth);
+                int64 cs = it / (8 * (int64) nt);
+                if (cs < 1) {
+                    cs = 1;
+                }
+                nchunks = nchunks + (it + cs - 1) / cs;
+            }
+            int32[] chunkDepth = new int32[(uint64) nchunks];
+            int64[] chunkCount = new int64[(uint64) nchunks];
+            int64 at = 0;
+            for (int32 k = 0; k < nd; k = k + 1) {
+                int64 it = ((int64) 1) << (maxDepth - (minDepth + 2 * k) + minDepth);
+                int64 cs = it / (8 * (int64) nt);
+                if (cs < 1) {
+                    cs = 1;
+                }
+                for (int64 done = 0; done < it; done = done + cs) {
+                    chunkDepth[at] = k;
+                    chunkCount[at] = it - done < cs ? it - done : cs;
+                    at = at + 1;
+                }
+            }
+            int64[] checks = new int64[(uint64) nchunks];
+            AtomicInt64 next = new AtomicInt64(0);
+            Thread[] running = new Thread[(uint64) nt];
+            for (int32 t = 0; t < nt; t = t + 1) {
+                running[t] = new Thread(new Worker(chunkDepth, chunkCount, next, checks, minDepth));
+                running[t].start();
+            }
+            for (int32 t = 0; t < nt; t = t + 1) {
+                running[t].join();
+            }
+            for (int32 k = 0; k < nd; k = k + 1) {
+                int32 d = minDepth + 2 * k;
+                int64 c = 0;
+                for (int64 i = 0; i < nchunks; i = i + 1) {
+                    if (chunkDepth[i] == k) {
+                        c = c + checks[i];
+                    }
+                }
+                System.out.println((((int64) 1) << (maxDepth - d + minDepth)) + "\t trees of depth " + d + "\t check: " + c);
+            }
+            System.out.println("long lived tree of depth " + maxDepth + "\t check: " + check(longLived));
+        }
+    }
+}

@@ -1,0 +1,1 @@
+clang {src} -o {exe} $(pkg-config --cflags --libs-only-L jansson) -ljansson

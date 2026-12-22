@@ -1,0 +1,44 @@
+import tenor.math.Numbers;
+
+/**
+ * mandelbrot, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
+ * each pixel iterated on its own in scalar 64-bit floating point, at most 50 iterations with an
+ * escape test after each one, 8 pixels packed per byte, each row written through System.out.
+ */
+public class Mandelbrot {
+    static final int32 ITERATIONS = 50;
+
+    public static void main(String[] args) {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 200;
+        int32 rowBytes = (n + 7) / 8;
+        fp64 inv = 2.0 / (fp64) n;
+        uint8[] row = new uint8[(uint64) rowBytes];
+        System.out.print("P4\n" + n + " " + n + "\n");
+        for (int32 y = 0; y < n; y = y + 1) {
+            fp64 ci = (fp64) y * inv - 1.0;
+            for (int32 b = 0; b < rowBytes; b = b + 1) {
+                row[b] = (uint8) 0;
+            }
+            for (int32 x = 0; x < n; x = x + 1) {
+                fp64 cr = (fp64) x * inv - 1.5;
+                fp64 zr = 0.0;
+                fp64 zi = 0.0;
+                fp64 tr = 0.0;
+                fp64 ti = 0.0;
+                int32 i = 0;
+                while (i < ITERATIONS and tr + ti <= 4.0) {
+                    zi = 2.0 * zr * zi + ci;
+                    zr = tr - ti + cr;
+                    tr = zr * zr;
+                    ti = zi * zi;
+                    i = i + 1;
+                }
+                if (tr + ti <= 4.0) {
+                    row[x / 8] = (uint8) (row[x / 8] | (0x80 >> (x % 8)));
+                }
+            }
+            System.out.write(row, 0, (uint64) rowBytes);
+        }
+        System.out.flush();
+    }
+}

@@ -1,0 +1,146 @@
+import tenor.math.Numbers;
+
+/**
+ * fannkuch-redux, multithreaded, the plain algorithm of the multi-thread table (see
+ * multi/README.md): the n! permutations, in the counting order of the single-thread program,
+ * split into BENCH_CPU contiguous blocks of indices, one Thread per block; each thread rebuilds
+ * the generator state at the start of its block (factorial number system).
+ */
+public class FannkuchRedux {
+    static final class Block implements Runnable {
+        final int32 n;
+        final int64 first;
+        final int64 last;
+        final int64[] checksums;
+        final int32[] flipsOut;
+        final int32 slot;
+
+        Block(int32 n, int64 first, int64 last, int64[] checksums, int32[] flipsOut, int32 slot) {
+            this.n = n;
+            this.first = first;
+            this.last = last;
+            this.checksums = checksums;
+            this.flipsOut = flipsOut;
+            this.slot = slot;
+        }
+
+        public void run() {
+            int64 checksum = 0;
+            int32 maxFlips = 0;
+            if (first < last) {
+                int32[] perm = new int32[16];
+                int32[] perm1 = new int32[16];
+                int32[] count = new int32[16];
+                for (int32 i = 0; i < n; i = i + 1) {
+                    perm1[i] = i;
+                }
+                int64 idx = first;
+                int64 f = 1;
+                for (int32 i = 1; i < n; i = i + 1) {
+                    f = f * (int64) i;
+                }
+                for (int32 i = n - 1; i > 0; i = i - 1) {
+                    int64 d = idx / f;
+                    idx = idx % f;
+                    count[i] = i + 1 - (int32) d;
+                    for (int64 s = 0; s < d; s = s + 1) {
+                        int32 p0 = perm1[0];
+                        for (int32 j = 0; j < i; j = j + 1) {
+                            perm1[j] = perm1[j + 1];
+                        }
+                        perm1[i] = p0;
+                    }
+                    f = f / (int64) i;
+                }
+                int32 r = 1;
+                int64 p = first;
+                while (true) {
+                    for (int32 i = 0; i < n; i = i + 1) {
+                        perm[i] = perm1[i];
+                    }
+                    int32 flips = 0;
+                    int32 k = perm[0];
+                    while (k != 0) {
+                        int32 k2 = (k + 1) >> 1;
+                        for (int32 i = 0; i < k2; i = i + 1) {
+                            int32 t = perm[i];
+                            perm[i] = perm[k - i];
+                            perm[k - i] = t;
+                        }
+                        flips = flips + 1;
+                        k = perm[0];
+                    }
+                    if (flips > maxFlips) {
+                        maxFlips = flips;
+                    }
+                    checksum = p % 2 == 0 ? checksum + (int64) flips : checksum - (int64) flips;
+                    if (p + 1 == last) {
+                        break;
+                    }
+                    while (true) {
+                        int32 p0 = perm1[0];
+                        for (int32 i = 0; i < r; i = i + 1) {
+                            perm1[i] = perm1[i + 1];
+                        }
+                        perm1[r] = p0;
+                        count[r] = count[r] - 1;
+                        if (count[r] > 0) {
+                            break;
+                        }
+                        r = r + 1;
+                    }
+                    while (r != 1) {
+                        count[r - 1] = r;
+                        r = r - 1;
+                    }
+                    p = p + 1;
+                }
+            }
+            checksums[slot] = checksum;
+            flipsOut[slot] = maxFlips;
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static int32 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (int32) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (int32) Runtime.getRuntime().availableProcessors();
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 11;
+        int32 nt = threads();
+        int64 total = 1;
+        for (int32 i = 2; i <= n; i = i + 1) {
+            total = total * (int64) i;
+        }
+        int64[] checksums = new int64[(uint64) nt];
+        int32[] flips = new int32[(uint64) nt];
+        Thread[] running = new Thread[(uint64) nt];
+        for (int32 t = 0; t < nt; t = t + 1) {
+            int64 first = total * (int64) t / (int64) nt;
+            int64 last = total * (int64) (t + 1) / (int64) nt;
+            running[t] = new Thread(new Block(n, first, last, checksums, flips, t));
+            running[t].start();
+        }
+        int64 checksum = 0;
+        int32 maxFlips = 0;
+        for (int32 t = 0; t < nt; t = t + 1) {
+            running[t].join();
+            checksum = checksum + checksums[t];
+            if (flips[t] > maxFlips) {
+                maxFlips = flips[t];
+            }
+        }
+        System.out.print(checksum + "\nPfannkuchen(" + n + ") = " + maxFlips + "\n");
+    }
+}

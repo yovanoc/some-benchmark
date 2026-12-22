@@ -1,7 +1,10 @@
-# mandelbrot, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-# the single-thread algorithm on BENCH_CPU blocks of contiguous rows, one thread
-# (std/typedthreads) per block, the image kept in memory and written once all the threads are
-# joined.
+# mandelbrot, langage pur, multi (SPEC.md, annex A.8): the single algorithm (each pixel iterated on
+# its own in scalar 64-bit floating point, at most 50 iterations, escape test after each one, 8
+# pixels per byte) with the rows split into T = BENCH_CPU (default: the logical processors) static
+# contiguous blocks: thread t (std/typedthreads, created then joined) computes rows n*t/T to
+# n*(t+1)/T - 1 straight into the image kept in memory (a seq reached through a pointer, its
+# bounds checks kept), which the main thread then writes at once after the header. No FMA:
+# -ffp-contract=off in nimflags.
 
 import std/[cpuinfo, os, strutils, typedthreads]
 
@@ -9,7 +12,7 @@ const Iterations = 50
 
 type Job = object
   n, first, last: int
-  image: ptr UncheckedArray[uint8]
+  image: ptr seq[uint8]
 
 proc rows(job: Job) {.thread.} =
   let n = job.n
@@ -29,22 +32,27 @@ proc rows(job: Job) {.thread.} =
         inc i
       if tr + ti <= 4.0:
         let k = y * rowBytes + x div 8
-        job.image[k] = job.image[k] or uint8(0x80 shr (x mod 8))
+        job.image[][k] = job.image[][k] or (0x80'u8 shr (x mod 8))
 
-proc threads(): int =
-  result = try: parseInt(getEnv("BENCH_CPU")) except ValueError: 0
-  if result <= 0: result = countProcessors()
+proc threadCount(): int =
+  ## BENCH_CPU when it holds a positive integer, else the logical processors.
+  try:
+    result = parseInt(getEnv("BENCH_CPU"))
+  except ValueError:
+    result = 0
+  if result <= 0:
+    result = max(countProcessors(), 1)
 
 proc main() =
   let n = if paramCount() > 0: parseInt(paramStr(1)) else: 200
-  let nt = threads()
-  var image = newSeq[uint8]((n + 7) div 8 * n)
+  let nt = threadCount()
+  var image = newSeq[uint8](n * ((n + 7) div 8))
   var running = newSeq[Thread[Job]](nt)
   for t in 0 ..< nt:
-    createThread(running[t], rows, Job(n: n, first: n * t div nt, last: n * (t + 1) div nt,
-      image: cast[ptr UncheckedArray[uint8]](addr image[0])))
+    createThread(running[t], rows,
+      Job(n: n, first: n * t div nt, last: n * (t + 1) div nt, image: addr image))
   joinThreads(running)
-  stdout.write("P4\n" & $n & " " & $n & "\n")
-  discard stdout.writeBuffer(addr image[0], image.len)
+  stdout.write("P4\n", n, " ", n, "\n")
+  discard stdout.writeBytes(image, 0, image.len)
 
 main()

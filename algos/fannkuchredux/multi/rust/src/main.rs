@@ -1,7 +1,10 @@
-// fannkuch-redux, multithreaded, the plain algorithm of the multi-thread table (see
-// multi/README.md): the n! permutations, in the counting order of the single-thread program,
-// split into BENCH_CPU contiguous blocks of indices, one std::thread per block (thread::scope);
-// each thread rebuilds the generator state at the start of its block (factorial number system).
+// fannkuch-redux, multi table (SPEC.md, annex A.3): the single's algorithm, with the n! permutations
+// numbered in its counting order and split into T = BENCH_CPU contiguous blocks of indices
+// [n!*t/T, n!*(t+1)/T) (64-bit bounds), one std thread per block (thread::scope), created once and
+// joined. Each thread rebuilds the generator state at the first index of its block (factorial number
+// system), then flips each permutation element by element as the single does; the sign of a
+// permutation's flips in the checksum follows its global index. The checksums are added and the
+// maximums combined on the main thread.
 
 use std::thread;
 
@@ -38,8 +41,7 @@ fn block(n: usize, first: i64, last: i64) -> (i64, i32) {
         let mut flips = 0;
         let mut k = perm[0] as usize;
         while k != 0 {
-            let k2 = (k + 1) >> 1;
-            for i in 0..k2 {
+            for i in 0..(k + 1) / 2 {
                 perm.swap(i, k - i);
             }
             flips += 1;

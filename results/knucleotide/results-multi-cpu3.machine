@@ -1,0 +1,12 @@
+model=Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz
+cores=4
+cpus=8
+smt=on
+max_mhz=1800
+governor=performance
+turbo=off
+ram_gib=15.4
+kernel=7.3.8
+mitigations=par défaut, toutes actives
+libc=glibc 2.44
+thp=madvise

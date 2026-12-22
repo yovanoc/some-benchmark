@@ -1,6 +1,8 @@
-// fannkuch-redux, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-// permutations in counting order of single/c/main.c, each one copied and flipped
-// element by element; no vector, no shuffle table, no packed integer.
+// fannkuch-redux, single table (SPEC.md, annex A.3), one goroutine: the n! permutations of 0..n-1
+// in the counting order of the annex (perm1 rotated by the counters count), one by one; each is
+// copied into perm and its prefix perm[0..k], k = perm[0], reversed element by element until
+// perm[0] is 0. The three arrays are [16]int32 values. Prints the checksum (flips added for even
+// permutation indices, subtracted for odd ones) and the maximum number of flips.
 package main
 
 import (
@@ -12,12 +14,15 @@ import (
 func main() {
 	n := 11
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	var perm, perm1, count [16]int32
 	var maxFlips, checksum, permCount int32
 	r := n
-	for i := 0; i < n; i++ {
+	for i := range n {
 		perm1[i] = int32(i)
 	}
 	for {
@@ -28,15 +33,12 @@ func main() {
 		copy(perm[:n], perm1[:n])
 		var flips int32
 		for k := perm[0]; k != 0; k = perm[0] {
-			k2 := (k + 1) >> 1
-			for i := int32(0); i < k2; i++ {
+			for i := range (k + 1) / 2 {
 				perm[i], perm[k-i] = perm[k-i], perm[i]
 			}
 			flips++
 		}
-		if flips > maxFlips {
-			maxFlips = flips
-		}
+		maxFlips = max(maxFlips, flips)
 		if permCount%2 == 0 {
 			checksum += flips
 		} else {
@@ -48,7 +50,7 @@ func main() {
 				return
 			}
 			p0 := perm1[0]
-			for i := 0; i < r; i++ {
+			for i := range r {
 				perm1[i] = perm1[i+1]
 			}
 			perm1[r] = p0

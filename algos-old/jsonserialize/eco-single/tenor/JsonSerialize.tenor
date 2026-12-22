@@ -1,0 +1,23 @@
+import tenor.json.JSONDocument;
+import tenor.math.Numbers;
+import tenor.util.zip.CRC32;
+
+/**
+ * jsonserialize, single-threaded, the plain algorithm of the single-thread table (see
+ * single/README.md): the standard JSON library of the language (tenor.json). 10 times, builds the
+ * document of n records described in JsonDocument and writes it in compact UTF-8 form. Prints the
+ * size and the CRC-32 (IEEE) of the last text.
+ */
+public final class JsonSerialize {
+    public static void main(String[] args) {
+        uint64 n = args.length > 0 ? Numbers.parseUint64(args[0]) : 1000;
+        uint8[] text = new uint8[0];
+        for (int32 round = 0; round < 10; round = round + 1) {
+            JSONDocument document = JsonDocument.build(n);
+            text = document.toUtf8();
+        }
+        CRC32 crc = new CRC32();
+        crc.update(text);
+        System.out.println("bytes=" + text.length + " crc32=" + crc.getValue());
+    }
+}

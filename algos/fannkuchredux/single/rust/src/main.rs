@@ -1,6 +1,8 @@
-// fannkuch-redux, single-threaded, the plain algorithm shared by every program of the
-// single-thread table (see single/README.md): permutations in counting order of single/c/main.c,
-// each one copied and flipped element by element; no vector, no shuffle table, no packed integer.
+// fannkuch-redux, single table (SPEC.md, annex A.3), one thread: the n! permutations of 0..n-1 in
+// the counting order of the annex (perm1 rotated by the counters count), one by one; each is copied
+// into perm and its prefix perm[0..=k], k = perm[0], reversed element by element until perm[0] is 0.
+// Prints the checksum (flips added for even permutation indices, subtracted for odd ones) and the
+// maximum number of flips.
 
 fn main() {
     let n: i32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11);
@@ -25,19 +27,16 @@ fn main() {
             if k == 0 {
                 break;
             }
-            let k2 = (k + 1) >> 1;
-            for i in 0..k2 {
+            for i in 0..(k + 1) / 2 {
                 perm.swap(i as usize, (k - i) as usize);
             }
             flips += 1;
         }
-        if flips > max_flips {
-            max_flips = flips;
-        }
+        max_flips = max_flips.max(flips);
         checksum += if perm_count % 2 == 0 { flips } else { -flips };
         loop {
             if r == n {
-                println!("{}\nPfannkuchen({}) = {}", checksum, n, max_flips);
+                print!("{}\nPfannkuchen({}) = {}\n", checksum, n, max_flips);
                 return;
             }
             let p0 = perm1[0];

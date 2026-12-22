@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "mandelbrot-rust"
+name = "mandelbrot-rust-multi"
 version = "0.1.0"

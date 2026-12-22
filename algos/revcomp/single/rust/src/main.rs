@@ -1,25 +1,23 @@
-// reverse-complement, single-threaded, the plain algorithm of the single-thread table (see
-// single/README.md): the whole standard input read into memory, each sequence gathered without its
-// newlines, then complemented one byte at a time through a 256-entry table, from the end, into an
-// output buffer of lines of 60, written with one write_all.
+// reverse-complement, single table (SPEC.md, annex A.12): the whole standard input read into one
+// buffer, then taken line by line. A header line is written as is; the lines of a sequence are
+// compacted in place in that buffer, end to end without their newlines, right after their header
+// line. At the next header and at the end, the sequence is complemented through the 256-entry COMP
+// table, one lookup per nucleotide read from its end, into an output buffer of lines of 60, written
+// in one write. One thread.
 
 use std::io::{self, Read, Write};
 
 const LINE: usize = 60;
 
+// Output lines first..last of the reverse complement of seq.
 fn fill(comp: &[u8; 256], seq: &[u8], out: &mut [u8], first: usize, last: usize) {
     let len = seq.len();
     for l in first..last {
-        let end = ((l + 1) * LINE).min(len);
-        let start = l * LINE;
-        let output_start = start + l - first * (LINE + 1);
-        for (dst, &src) in out[output_start..output_start + end - start]
-            .iter_mut()
-            .zip(seq[len - end..len - start].iter().rev())
-        {
-            *dst = comp[src as usize];
+        let end = (LINE * (l + 1)).min(len);
+        for i in LINE * l..end {
+            out[i + l] = comp[seq[len - 1 - i] as usize];
         }
-        out[end + l - first * (LINE + 1)] = b'\n';
+        out[end + l] = b'\n';
     }
 }
 
@@ -40,25 +38,27 @@ fn main() -> io::Result<()> {
     }
     let mut input = Vec::new();
     io::stdin().lock().read_to_end(&mut input)?;
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    let mut seq = Vec::with_capacity(input.len());
-    let mut started = false;
-    for line in input.split(|&b| b == b'\n') {
-        if line.first() == Some(&b'>') {
-            if started {
-                flush(&mut out, &comp, &seq)?;
+    let mut out = io::stdout().lock();
+    // The sequence being read, compacted in input[start..end].
+    let mut seq: Option<(usize, usize)> = None;
+    let mut pos = 0;
+    while pos < input.len() {
+        let eol = input[pos..].iter().position(|&b| b == b'\n').map_or(input.len(), |i| pos + i);
+        let next = (eol + 1).min(input.len());
+        if input[pos] == b'>' {
+            if let Some((start, end)) = seq {
+                flush(&mut out, &comp, &input[start..end])?;
             }
-            started = true;
-            seq.clear();
-            out.write_all(line)?;
-            out.write_all(b"\n")?;
-        } else {
-            seq.extend_from_slice(line);
+            out.write_all(&input[pos..next])?;
+            seq = Some((next, next));
+        } else if let Some((_, end)) = &mut seq {
+            input.copy_within(pos..eol, *end);
+            *end += eol - pos;
         }
+        pos = next;
     }
-    if started {
-        flush(&mut out, &comp, &seq)?;
+    if let Some((start, end)) = seq {
+        flush(&mut out, &comp, &input[start..end])?;
     }
     out.flush()
 }

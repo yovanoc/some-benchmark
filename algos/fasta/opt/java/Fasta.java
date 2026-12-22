@@ -1,8 +1,16 @@
-// fasta, optimized table (see algos/OPT.md): the algorithm of the multi-thread table, the
-// single-thread algorithm by blocks of 1024 lines; for each block the main thread steps the linear
-// congruential generator once per nucleotide, a fixed pool of BENCH_CPU threads (ExecutorService)
-// (contiguous runs of lines, no thread created per block) choose the nucleotides by the linear
-// search of the single program, then the main thread writes the block.
+// fasta, opt table (SPEC.md §5.4, annex A.4): the single program's algorithm and output (one
+// generator stepped once per nucleotide in output order, a linear search in the cumulative
+// probabilities), with standard threads in a free split (family 1). The random sequences go by
+// blocks of 16384 lines of 60, in a pipeline whose three stages run at once: one task draws block
+// k+1, the main thread writes block k-1 in one write through the BufferedOutputStream of the
+// default size, and every thread that is free chooses the nucleotides of block k, taking the next
+// run of 256 lines from an AtomicInteger. The generator, sequential, sets the pace; in the multi
+// program the search and the write wait for it, here they run beside it. The tasks of each block
+// go to a fixed pool of BENCH_CPU - 1 threads (ExecutorService), created once, and the main thread
+// searches beside them: at most BENCH_CPU threads; with one, the stages run in turn on the main
+// thread. The ALU repeat stays on the main thread, line by line. No other family applies in Java:
+// the draws, the text and the probabilities are already arrays of primitives (families 3 and 6),
+// and Java has no inlining control or aliasing annotation (families 4 and 5).
 
 import java.io.BufferedOutputStream;
 import java.io.FileDescriptor;
@@ -12,19 +20,19 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class Fasta {
     static final int IM = 139968;
     static final int IA = 3877;
     static final int IC = 29573;
     static final int LINE = 60;
-    static final int BLOCK_LINES = 1024;
-    static int seed = 42;
+    static final int BLOCK = 16384 * LINE;
+    static final int RUN_LINES = 256;
 
     static final byte[] ALU = ("GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG"
         + "GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA"
@@ -33,6 +41,9 @@ public final class Fasta {
         + "GCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGG"
         + "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC"
         + "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA").getBytes(StandardCharsets.US_ASCII);
+
+    // seed < IM, so seed * IA + IC < 2^31: the signed int gives the annex's unsigned 32-bit values.
+    static int seed = 42;
 
     static double randomNext() {
         seed = (seed * IA + IC) % IM;
@@ -55,33 +66,71 @@ public final class Fasta {
         }
     }
 
-    static final ExecutorService POOL = Executors.newFixedThreadPool(threads());
-
     static int threads() {
         try {
             int t = Integer.parseInt(System.getenv("BENCH_CPU"));
-            if (t > 0) return t;
+            if (t > 0) {
+                return t;
+            }
         } catch (NumberFormatException e) {
+            // unset or not a number: the number of processors
         }
         return Runtime.getRuntime().availableProcessors();
     }
 
-    static void lines(double[] r, byte[] out, double[] cumulative, byte[] symbols, int m, int first, int last) {
+    static void draw(double[] r, int n) {
+        for (int i = 0; i < n; i++) {
+            r[i] = randomNext();
+        }
+    }
+
+    // The nucleotides of the lines first to last of a block of m draws r: line l at byte 61*l of text.
+    static void lines(double[] r, byte[] text, double[] cumulative, byte[] symbols, int m, int first, int last) {
         int k = symbols.length;
         for (int l = first; l < last; l++) {
             int start = l * LINE, n = Math.min(m - start, LINE), at = l * (LINE + 1);
             for (int i = 0; i < n; i++) {
                 double x = r[start + i];
                 int j = 0;
-                while (j < k - 1 && x >= cumulative[j]) j++;
-                out[at + i] = symbols[j];
+                while (j < k - 1 && x >= cumulative[j]) {
+                    j++;
+                }
+                text[at + i] = symbols[j];
             }
-            out[at + n] = '\n';
+            text[at + n] = '\n';
         }
     }
 
-    static void random(OutputStream out, String header, String symbolText, double[] probabilities, int count)
-            throws IOException {
+    // Block k: its m draws r and its text of nl lines of 61 bytes, cut into runs of RUN_LINES lines
+    // that the threads take one by one.
+    static final class Block {
+        final double[] r;
+        final byte[] text;
+        final double[] cumulative;
+        final byte[] symbols;
+        final int m, nl, runs;
+        final AtomicInteger taken = new AtomicInteger();
+
+        Block(double[] r, byte[] text, double[] cumulative, byte[] symbols, int m) {
+            this.r = r;
+            this.text = text;
+            this.cumulative = cumulative;
+            this.symbols = symbols;
+            this.m = m;
+            this.nl = (m + LINE - 1) / LINE;
+            this.runs = (nl + RUN_LINES - 1) / RUN_LINES;
+        }
+
+        void search() {
+            for (int run; (run = taken.getAndIncrement()) < runs; ) {
+                int first = run * RUN_LINES;
+                lines(r, text, cumulative, symbols, m, first, Math.min(first + RUN_LINES, nl));
+            }
+        }
+    }
+
+    static void random(OutputStream out, ExecutorService pool, int nt, String header, String symbolText,
+            double[] probabilities, int count) throws IOException, InterruptedException, ExecutionException {
         byte[] symbols = symbolText.getBytes(StandardCharsets.US_ASCII);
         double[] cumulative = new double[probabilities.length];
         double sum = 0;
@@ -90,37 +139,58 @@ public final class Fasta {
             cumulative[i] = sum;
         }
         out.write(header.getBytes(StandardCharsets.US_ASCII));
-        int nt = threads();
-        double[] r = new double[BLOCK_LINES * LINE];
-        byte[] block = new byte[BLOCK_LINES * (LINE + 1)];
-        while (count > 0) {
-            int m = Math.min(count, BLOCK_LINES * LINE), nl = (m + LINE - 1) / LINE;
-            for (int i = 0; i < m; i++) r[i] = randomNext();
-            List<Callable<Object>> parts = new ArrayList<>(nt);
-            for (int t = 0; t < nt; t++) {
-                int first = nl * t / nt, last = nl * (t + 1) / nt;
-                parts.add(Executors.callable(() -> lines(r, block, cumulative, symbols, m, first, last)));
+        int size = Math.min(count, BLOCK), bytes = size + (size + LINE - 1) / LINE;
+        double[] r = new double[size], rNext = new double[size];
+        byte[] text = new byte[bytes], textPrev = new byte[bytes];
+        int prev = 0;
+        draw(r, size);
+        List<Future<?>> running = new ArrayList<>(nt);
+        for (int start = 0; start < count; ) {
+            int m = Math.min(count - start, BLOCK), next = Math.min(count - start - m, BLOCK);
+            Block b = new Block(r, text, cumulative, symbols, m);
+            double[] ahead = rNext;
+            running.clear();
+            if (nt > 1) {
+                running.add(pool.submit(() -> {
+                    draw(ahead, next);
+                    b.search();
+                }));
+                for (int t = 2; t < nt; t++) {
+                    running.add(pool.submit(b::search));
+                }
+            } else {
+                draw(ahead, next);
             }
-            try {
-                for (Future<Object> f : POOL.invokeAll(parts)) f.get();
-            } catch (InterruptedException | ExecutionException e) {
-                throw new IOException(e);
+            out.write(textPrev, 0, prev);
+            b.search();
+            for (Future<?> f : running) {
+                f.get();
             }
-            out.write(block, 0, m + nl);
-            count -= m;
+            double[] rt = r;
+            r = rNext;
+            rNext = rt;
+            byte[] tt = text;
+            text = textPrev;
+            textPrev = tt;
+            prev = m + b.nl;
+            start += m;
         }
+        out.write(textPrev, 0, prev);
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws IOException, InterruptedException, ExecutionException {
         int n = args.length > 0 ? Integer.parseInt(args[0]) : 1000;
+        int nt = threads();
         OutputStream out = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out));
-        repeat(out, ">ONE Homo sapiens alu\n", n * 2);
-        random(out, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
-            new double[] {0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02},
-            n * 3);
-        random(out, ">THREE Homo sapiens frequency\n", "acgt",
-            new double[] {0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008}, n * 5);
+        // Threads start with the first tasks: none with BENCH_CPU=1. close() waits for them and stops them.
+        try (ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, nt - 1))) {
+            repeat(out, ">ONE Homo sapiens alu\n", n * 2);
+            random(out, pool, nt, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
+                new double[] {0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02},
+                n * 3);
+            random(out, pool, nt, ">THREE Homo sapiens frequency\n", "acgt",
+                new double[] {0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008}, n * 5);
+        }
         out.flush();
-        POOL.shutdown();
     }
 }

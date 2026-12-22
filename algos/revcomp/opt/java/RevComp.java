@@ -1,26 +1,31 @@
-// Optimized table (see algos/OPT.md): the program of the multi-thread table. The blocks of lines
-// on an ExecutorService gained nothing on this input (2.16 s against 2.14 s: three sequences and
-// a run dominated by input and output), and an optimized program is never slower than the single
-// and multi programs of its language.
-//
-// reverse-complement, multithreaded, the plain algorithm of the multi-thread table (see
-// multi/README.md): the single-thread algorithm, whose complement of each sequence is split into
-// BENCH_CPU contiguous runs of output lines, one thread per run, created then joined for every
-// sequence; reading, gathering and writing stay on the main thread.
+// revcomp, opt table (SPEC.md §5.4, annex A.12): the single program's algorithm and structure (the
+// whole input read into one array by System.in.readAllBytes, each sequence compacted in place after
+// its header line, one COMP lookup per nucleotide read from the end, each sequence written in one
+// write), with standard threads in a free split (family 1) and processing overlapped with the
+// splitting into lines, which opt allows: once a sequence is complete, a thread fills and writes
+// it, with its header, while the main thread compacts the next one; that thread is awaited (its
+// FutureTask) before the next one starts, so the output keeps the input's order. The output lines
+// of a sequence are split into contiguous runs, one per thread, the calling one taking the last.
+// At most T = BENCH_CPU (else the number of logical processors) threads compute: T-1 fill a
+// sequence while the main thread compacts the next, T fill the last one; with one, everything runs
+// in turn on the main thread. No other family applies: no structure to lay out, no boxing.
 
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 public final class RevComp {
     static final int LINE = 60;
     static final byte[] COMP = new byte[256];
+    static final FileOutputStream OUT = new FileOutputStream(FileDescriptor.out);
 
-    static void fill(byte[] seq, int len, byte[] out, int first, int last) {
+    // Output lines first..last-1 of the reverse complement of the sequence seq[off..off+len).
+    static void fill(byte[] seq, int off, int len, byte[] out, int first, int last) {
         for (int l = first; l < last; l++) {
-            int end = Math.min((l + 1) * LINE, len);
-            for (int i = l * LINE; i < end; i++) out[i + l] = COMP[seq[len - 1 - i] & 0xff];
+            int end = Math.min(LINE * (l + 1), len);
+            for (int i = LINE * l; i < end; i++) out[i + l] = COMP[seq[off + len - 1 - i] & 0xff];
             out[end + l] = '\n';
         }
     }
@@ -30,54 +35,66 @@ public final class RevComp {
             int t = Integer.parseInt(System.getenv("BENCH_CPU"));
             if (t > 0) return t;
         } catch (NumberFormatException e) {
+            // unset or not a number: the number of processors
         }
         return Runtime.getRuntime().availableProcessors();
     }
 
-    static void flush(OutputStream out, byte[] seq, int len) throws IOException {
+    // Writes the header seq[header..off), then the reverse complement of seq[off..off+len) filled by
+    // nt threads, the calling one included.
+    static void flush(byte[] seq, int header, int off, int len, int nt) throws IOException, InterruptedException {
         int lines = (len + LINE - 1) / LINE;
-        byte[] buffer = new byte[len + lines];
-        int nt = threads();
-        Thread[] running = new Thread[nt];
-        for (int t = 0; t < nt; t++) {
-            int first = lines * t / nt, last = lines * (t + 1) / nt;
-            running[t] = new Thread(() -> fill(seq, len, buffer, first, last));
-            running[t].start();
+        byte[] out = new byte[len + lines];
+        Thread[] workers = new Thread[nt - 1];
+        for (int t = 0; t < nt - 1; t++) {
+            int first = (int) ((long) lines * t / nt), last = (int) ((long) lines * (t + 1) / nt);
+            workers[t] = new Thread(() -> fill(seq, off, len, out, first, last));
+            workers[t].start();
         }
-        for (Thread t : running) {
-            try {
-                t.join();
-            } catch (InterruptedException e) {
-                throw new IOException(e);
-            }
-        }
-        out.write(buffer);
+        fill(seq, off, len, out, (int) ((long) lines * (nt - 1) / nt), lines);
+        for (Thread w : workers) w.join();
+        OUT.write(seq, header, off - header);
+        OUT.write(out);
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws IOException, InterruptedException, ExecutionException {
+        int nt = threads();
         for (int i = 0; i < 256; i++) COMP[i] = (byte) i;
         String from = "ACBDGHKMNSRUTWVYacbdghkmnsrutwvy", to = "TGVHCDMKNSYAAWBRTGVHCDMKNSYAAWBR";
         for (int i = 0; i < from.length(); i++) COMP[from.charAt(i)] = (byte) to.charAt(i);
         byte[] input = System.in.readAllBytes();
-        OutputStream out = new FileOutputStream(FileDescriptor.out);
-        byte[] seq = new byte[input.length];
-        int len = 0;
-        boolean started = false;
+        // The current header line is input[header..start), its sequence compacted in
+        // input[start..end); header < 0 before the first one. writer: the thread filling and writing
+        // the sequence before, which only reads below the current header line.
+        int header = -1, start = -1, end = -1;
+        FutureTask<Void> writer = null;
         for (int pos = 0; pos < input.length;) {
-            int end = pos;
-            while (end < input.length && input[end] != '\n') end++;
+            int eol = pos;
+            while (eol < input.length && input[eol] != '\n') eol++;
+            int next = Math.min(eol + 1, input.length);
             if (input[pos] == '>') {
-                if (started) flush(out, seq, len);
-                started = true;
-                len = 0;
-                out.write(input, pos, Math.min(end + 1, input.length) - pos);
-            } else {
-                System.arraycopy(input, pos, seq, len, end - pos);
-                len += end - pos;
+                if (header >= 0) {
+                    if (writer != null) writer.get();
+                    int h = header, s = start, len = end - start;
+                    if (nt > 1) {
+                        writer = new FutureTask<>(() -> {
+                            flush(input, h, s, len, nt - 1);
+                            return null;
+                        });
+                        new Thread(writer).start();
+                    } else {
+                        flush(input, h, s, len, 1);
+                    }
+                }
+                header = pos;
+                start = end = next;
+            } else if (header >= 0) {
+                System.arraycopy(input, pos, input, end, eol - pos);
+                end += eol - pos;
             }
-            pos = end + 1;
+            pos = next;
         }
-        if (started) flush(out, seq, len);
-        out.flush();
+        if (writer != null) writer.get();
+        if (header >= 0) flush(input, header, start, end - start, nt);
     }
 }

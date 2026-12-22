@@ -1,0 +1,1 @@
+bytes=181409 objects=3001 arrays=2001 strings=3529 stringBytes=68642 trues=519 integers=466897801491000 quarters=795870104

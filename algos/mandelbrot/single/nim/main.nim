@@ -1,7 +1,9 @@
-# mandelbrot, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-# each pixel iterated on its own in scalar 64-bit floating point, at most 50 iterations with an
-# escape test after each one, 8 pixels packed per byte, each row written to stdout (a File,
-# buffered by the C library).
+# mandelbrot, langage pur, single (SPEC.md, annex A.8): an n x n bitmap of the Mandelbrot set,
+# written as a binary PBM. Each pixel c = (x * inv - 1.5, y * inv - 1.0), inv = 2 / n, is iterated
+# on its own in scalar 64-bit floating point, z = z^2 + c from z = 0, at most 50 times, with the
+# escape test after each iteration; a pixel still inside sets its bit in the row (leftmost pixel in
+# the most significant bit). One thread; each row goes through stdout (a File, buffered by the C
+# library with its default buffer) as soon as it is computed. No FMA: -ffp-contract=off in nimflags.
 
 import std/[os, strutils]
 
@@ -12,7 +14,7 @@ proc main() =
   let rowBytes = (n + 7) div 8
   let inv = 2.0 / float64(n)
   var row = newSeq[uint8](rowBytes)
-  stdout.write("P4\n" & $n & " " & $n & "\n")
+  stdout.write("P4\n", n, " ", n, "\n")
   for y in 0 ..< n:
     let ci = float64(y) * inv - 1.0
     for b in row.mitems: b = 0
@@ -27,7 +29,7 @@ proc main() =
         ti = zi * zi
         inc i
       if tr + ti <= 4.0:
-        row[x div 8] = row[x div 8] or uint8(0x80 shr (x mod 8))
-    discard stdout.writeBuffer(addr row[0], rowBytes)
+        row[x div 8] = row[x div 8] or (0x80'u8 shr (x mod 8))
+    discard stdout.writeBytes(row, 0, rowBytes)
 
 main()

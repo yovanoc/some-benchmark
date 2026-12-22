@@ -1,7 +1,9 @@
-/* reverse-complement, multithreaded, the plain algorithm of the multi-thread table (see
- * multi/README.md): the single-thread algorithm, whose complement of each sequence is split into
- * BENCH_CPU contiguous runs of output lines, one thread per run, created then joined for every
- * sequence; reading, gathering and writing stay on the main thread. */
+/* reverse-complement, multi table (SPEC.md, annex A.12): the single program's algorithm (the whole
+ * input read into one buffer by a fread loop, each sequence compacted in place after its header
+ * line, one COMP lookup per nucleotide read from the end, each sequence written in one fwrite), with
+ * the output of each sequence filled by T threads (BENCH_CPU, pthread_create then pthread_join for
+ * each sequence), thread t taking the contiguous output lines L*t/T to L*(t+1)/T. Reading,
+ * splitting into lines and writing stay on the main thread. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,16 +13,18 @@
 #define LINE 60
 
 static unsigned char comp[256];
+static size_t nt; /* T */
 
-static void fill(const unsigned char *seq, long len, unsigned char *out, long first, long last) {
-    for (long l = first; l < last; l++) {
-        long end = (l + 1) * LINE < len ? (l + 1) * LINE : len;
-        for (long i = l * LINE; i < end; i++) out[i + l] = comp[seq[len - 1 - i]];
+/* Output lines first..last-1 of the reverse complement of seq. */
+static void fill(const unsigned char *seq, size_t len, unsigned char *out, size_t first, size_t last) {
+    for (size_t l = first; l < last; l++) {
+        size_t end = LINE * (l + 1) < len ? LINE * (l + 1) : len;
+        for (size_t i = LINE * l; i < end; i++) out[i + l] = comp[seq[len - 1 - i]];
         out[end + l] = '\n';
     }
 }
 
-typedef struct { const unsigned char *seq; long len; unsigned char *out; long first, last; } Job;
+typedef struct { const unsigned char *seq; size_t len; unsigned char *out; size_t first, last; } Job;
 
 static void *run(void *arg) {
     Job *job = arg;
@@ -28,28 +32,34 @@ static void *run(void *arg) {
     return NULL;
 }
 
-static int threads(void) {
+/* BENCH_CPU when it holds a positive integer, else the number of logical processors. */
+static size_t threads(void) {
     const char *e = getenv("BENCH_CPU");
-    int t = e ? atoi(e) : 0;
-    return t > 0 ? t : (int)sysconf(_SC_NPROCESSORS_ONLN);
+    char *rest = "";
+    long t = e ? strtol(e, &rest, 10) : 0;
+    if (t <= 0 || *rest) t = sysconf(_SC_NPROCESSORS_ONLN);
+    return t > 0 ? (size_t)t : 1;
 }
 
-static void flush(const unsigned char *seq, long len) {
-    long lines = (len + LINE - 1) / LINE;
-    unsigned char *out = malloc(len + lines + 1);
-    int nt = threads();
+static void flush(const unsigned char *seq, size_t len) {
+    size_t lines = (len + LINE - 1) / LINE;
+    unsigned char *out = malloc(len + lines);
     pthread_t th[nt];
     Job jobs[nt];
-    for (int t = 0; t < nt; t++) {
+    for (size_t t = 0; t < nt; t++) {
         jobs[t] = (Job){seq, len, out, lines * t / nt, lines * (t + 1) / nt};
-        pthread_create(&th[t], NULL, run, &jobs[t]);
+        if (pthread_create(&th[t], NULL, run, &jobs[t]) != 0) {
+            fputs("pthread_create failed\n", stderr);
+            exit(1);
+        }
     }
-    for (int t = 0; t < nt; t++) pthread_join(th[t], NULL);
+    for (size_t t = 0; t < nt; t++) pthread_join(th[t], NULL);
     fwrite(out, 1, len + lines, stdout);
     free(out);
 }
 
 int main(void) {
+    nt = threads();
     const char *from = "ACBDGHKMNSRUTWVYacbdghkmnsrutwvy", *to = "TGVHCDMKNSYAAWBRTGVHCDMKNSYAAWBR";
     for (int i = 0; i < 256; i++) comp[i] = (unsigned char)i;
     for (int i = 0; from[i]; i++) comp[(unsigned char)from[i]] = (unsigned char)to[i];
@@ -59,24 +69,23 @@ int main(void) {
         size += n;
         if (size == cap) in = realloc(in, cap *= 2);
     }
-    unsigned char *seq = malloc(size + 1);
-    long len = 0;
+    /* The sequence being read, compacted in in[start..end); started once a header line is seen. */
+    size_t start = 0, end = 0;
     int started = 0;
     for (size_t pos = 0; pos < size;) {
         unsigned char *nl = memchr(in + pos, '\n', size - pos);
-        size_t end = nl ? (size_t)(nl - in) : size;
+        size_t eol = nl ? (size_t)(nl - in) : size, next = nl ? eol + 1 : size;
         if (in[pos] == '>') {
-            if (started) flush(seq, len);
+            if (started) flush(in + start, end - start);
+            fwrite(in + pos, 1, next - pos, stdout);
             started = 1;
-            len = 0;
-            fwrite(in + pos, 1, end - pos, stdout);
-            fputc('\n', stdout);
-        } else {
-            memcpy(seq + len, in + pos, end - pos);
-            len += end - pos;
+            start = end = next;
+        } else if (started) {
+            memmove(in + end, in + pos, eol - pos);
+            end += eol - pos;
         }
-        pos = end + 1;
+        pos = next;
     }
-    if (started) flush(seq, len);
-    return 0;
+    if (started) flush(in + start, end - start);
+    return fflush(stdout) != 0 || ferror(stdout);
 }

@@ -1,14 +1,16 @@
+// binarytrees, opt table (SPEC.md §5.4): the single's algorithm and trees (Node objects holding their
+// two children and nothing else, the node allocated before its children, left then right, each tree
+// released as soon as it is checked), with two families:
+// - 1, parallelism: T Threads, the main thread among them, take tasks one by one from an atomic
+//   counter (AtomicInt64): the stretch tree, then blocks of about it / 8T trees of each depth,
+//   deepest first. The main thread first makes and checks the long-lived tree, kept to the end.
+// - 7, regions: each tree is allocated in a region opened for it (new<region(r)>) and released as a
+//   whole once checked; the long-lived tree has its own region, open until the end of main.
+// T = BENCH_CPU, else the number of logical processors.
+
 import tenor.math.Numbers;
 import tenor.util.concurrent.AtomicInt64;
 
-/**
- * binary-trees, optimized table (see algos/OPT.md): the single-thread algorithm, with
- * - the trees of every depth spread over BENCH_CPU Threads that take chunks from an atomic
- *   counter (dynamic chunks);
- * - the nodes of each tree allocated in a region opened for that tree and released as a whole
- *   once the tree is checked (region, new<region(r)>), in place of one reference-counted heap
- *   object per node.
- */
 public class BinaryTrees {
     static final class Node {
         Node left;
@@ -34,40 +36,40 @@ public class BinaryTrees {
         return 1 + check(n.left) + check(n.right);
     }
 
-    /** Builds a tree of the given depth in its own region and returns its check. */
+    static int64 regionBytes(int32 depth) {
+        return ((((int64) 1) << (depth + 1)) * NODE_BYTES) + 4096;
+    }
+
+    /** Builds a tree of the given depth in its own region, checks it and releases the region. */
     static int64 checkTree(int32 depth) {
-        int64 bytes = ((((int64) 1) << (depth + 1)) * NODE_BYTES) + 4096;
-        region (tree, bytes) {
+        region (tree, regionBytes(depth)) {
             return check(make(region tree, depth));
         }
     }
 
+    /** Takes tasks (count trees of depth taskDepth[i]) until none is left; task i sums into checks[i]. */
     static final class Worker implements Runnable {
-        final int32[] chunkDepth;
-        final int64[] chunkCount;
+        final int32[] taskDepth;
+        final int64[] taskCount;
         final AtomicInt64 next;
         final int64[] checks;
-        final int32 minDepth;
 
-        Worker(int32[] chunkDepth, int64[] chunkCount, AtomicInt64 next, int64[] checks, int32 minDepth) {
-            this.chunkDepth = chunkDepth;
-            this.chunkCount = chunkCount;
+        Worker(int32[] taskDepth, int64[] taskCount, AtomicInt64 next, int64[] checks) {
+            this.taskDepth = taskDepth;
+            this.taskCount = taskCount;
             this.next = next;
             this.checks = checks;
-            this.minDepth = minDepth;
         }
 
         public void run() {
             while (true) {
                 int64 i = next.addAndGet(1) - 1;
-                if (i >= (int64) chunkCount.length) {
+                if (i >= (int64) taskCount.length) {
                     return;
                 }
-                int32 k = chunkDepth[i];
-                int32 d = minDepth + 2 * k;
                 int64 c = 0;
-                for (int64 j = 0; j < chunkCount[i]; j = j + 1) {
-                    c = c + checkTree(d);
+                for (int64 j = 0; j < taskCount[i]; j = j + 1) {
+                    c = c + checkTree(taskDepth[i]);
                 }
                 checks[i] = c;
             }
@@ -89,61 +91,67 @@ public class BinaryTrees {
         return (int32) Runtime.getRuntime().availableProcessors();
     }
 
+    /** Trees per task at depth d: about it / 8T, at least one. */
+    static int64 blockSize(int64 it, int32 nt) {
+        int64 b = it / (8 * (int64) nt);
+        return b < 1 ? 1 : b;
+    }
+
     public static void main(String[] args) throws InterruptedException {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 21;
         int32 nt = threads();
         int32 minDepth = 4;
         int32 maxDepth = n < minDepth + 2 ? minDepth + 2 : n;
         int32 stretch = maxDepth + 1;
-        System.out.println("stretch tree of depth " + stretch + "\t check: " + checkTree(stretch));
-        region (lived, ((((int64) 1) << (maxDepth + 1)) * NODE_BYTES) + 4096) {
+        int32 depths = (maxDepth - minDepth) / 2 + 1;
+        // Task 0: the stretch tree; then the blocks of each depth, deepest first.
+        int64 tasks = 1;
+        for (int32 k = depths - 1; k >= 0; k = k - 1) {
+            int64 it = ((int64) 1) << (maxDepth - (minDepth + 2 * k) + minDepth);
+            int64 b = blockSize(it, nt);
+            tasks = tasks + (it + b - 1) / b;
+        }
+        int32[] taskDepth = new int32[(uint64) tasks];
+        int64[] taskCount = new int64[(uint64) tasks];
+        taskDepth[0] = stretch;
+        taskCount[0] = 1;
+        int64 at = 1;
+        for (int32 k = depths - 1; k >= 0; k = k - 1) {
+            int32 d = minDepth + 2 * k;
+            int64 it = ((int64) 1) << (maxDepth - d + minDepth);
+            int64 b = blockSize(it, nt);
+            for (int64 done = 0; done < it; done = done + b) {
+                taskDepth[at] = d;
+                taskCount[at] = it - done < b ? it - done : b;
+                at = at + 1;
+            }
+        }
+        int64[] checks = new int64[(uint64) tasks];
+        AtomicInt64 next = new AtomicInt64(0);
+        Thread[] running = new Thread[(uint64) nt];
+        for (int32 t = 1; t < nt; t = t + 1) {
+            running[t] = new Thread(new Worker(taskDepth, taskCount, next, checks));
+            running[t].start();
+        }
+        region (lived, regionBytes(maxDepth)) {
             Node longLived = make(region lived, maxDepth);
-            int32 nd = (maxDepth - minDepth) / 2 + 1;
-            int64 nchunks = 0;
-            for (int32 k = 0; k < nd; k = k + 1) {
-                int64 it = ((int64) 1) << (maxDepth - (minDepth + 2 * k) + minDepth);
-                int64 cs = it / (8 * (int64) nt);
-                if (cs < 1) {
-                    cs = 1;
-                }
-                nchunks = nchunks + (it + cs - 1) / cs;
-            }
-            int32[] chunkDepth = new int32[(uint64) nchunks];
-            int64[] chunkCount = new int64[(uint64) nchunks];
-            int64 at = 0;
-            for (int32 k = 0; k < nd; k = k + 1) {
-                int64 it = ((int64) 1) << (maxDepth - (minDepth + 2 * k) + minDepth);
-                int64 cs = it / (8 * (int64) nt);
-                if (cs < 1) {
-                    cs = 1;
-                }
-                for (int64 done = 0; done < it; done = done + cs) {
-                    chunkDepth[at] = k;
-                    chunkCount[at] = it - done < cs ? it - done : cs;
-                    at = at + 1;
-                }
-            }
-            int64[] checks = new int64[(uint64) nchunks];
-            AtomicInt64 next = new AtomicInt64(0);
-            Thread[] running = new Thread[(uint64) nt];
-            for (int32 t = 0; t < nt; t = t + 1) {
-                running[t] = new Thread(new Worker(chunkDepth, chunkCount, next, checks, minDepth));
-                running[t].start();
-            }
-            for (int32 t = 0; t < nt; t = t + 1) {
+            int64 livedCheck = check(longLived);
+            new Worker(taskDepth, taskCount, next, checks).run();
+            for (int32 t = 1; t < nt; t = t + 1) {
                 running[t].join();
             }
-            for (int32 k = 0; k < nd; k = k + 1) {
+            System.out.println("stretch tree of depth " + stretch + "\t check: " + checks[0]);
+            for (int32 k = 0; k < depths; k = k + 1) {
                 int32 d = minDepth + 2 * k;
                 int64 c = 0;
-                for (int64 i = 0; i < nchunks; i = i + 1) {
-                    if (chunkDepth[i] == k) {
+                for (int64 i = 1; i < tasks; i = i + 1) {
+                    if (taskDepth[i] == d) {
                         c = c + checks[i];
                     }
                 }
                 System.out.println((((int64) 1) << (maxDepth - d + minDepth)) + "\t trees of depth " + d + "\t check: " + c);
             }
-            System.out.println("long lived tree of depth " + maxDepth + "\t check: " + check(longLived));
+            System.out.println("long lived tree of depth " + maxDepth + "\t check: " + livedCheck);
         }
     }
 }

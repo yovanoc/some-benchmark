@@ -1,109 +1,70 @@
-// spectral-norm, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, each matrix-vector product split into BENCH_CPU blocks of
-// contiguous rows, one std.Thread per block, spawned then joined for every product. The
-// compatibility block at the end ports the I/O and arguments to the std.Io API of Zig 0.17.
+// spectral-norm, multi table (SPEC.md, annex A.13): the single's algorithm (A(i, j) divided for each
+// element, one scalar sum per row in the order j = 0 … n-1), with each of the 40 matrix-vector
+// products split into T = BENCH_CPU blocks of contiguous rows [n*t/T, n*(t+1)/T), one std.Thread per
+// block, spawned then joined for every product. The dot products and the output are computed on the
+// main thread as in the single, so the result does not depend on T.
 
 const std = @import("std");
 
 fn a(i: usize, j: usize) f64 {
-    return 1.0 / @as(f64, @floatFromInt((i + j) * (i + j + 1) / 2 + i + 1));
+    const d: i64 = @intCast((i + j) * (i + j + 1) / 2 + i + 1); // signed: one cvtsi2sd on x86-64-v1, as C int; usize→f64 takes several
+    return 1.0 / @as(f64, @floatFromInt(d));
 }
 
-fn rows(v: []const f64, out: []f64, first: usize, last: usize, transposed: bool) void {
-    for (first..last) |i| {
-        var s: f64 = 0;
+// Rows from.. of A·v (Aᵗ·v if transposed), one per element of out.
+fn rows(v: []const f64, out: []f64, from: usize, transposed: bool) void {
+    for (out, from..) |*o, i| {
+        var s: f64 = 0.0;
         for (v, 0..) |x, j| s += (if (transposed) a(j, i) else a(i, j)) * x;
-        out[i] = s;
+        o.* = s;
     }
 }
 
-fn product(running: []std.Thread, v: []const f64, out: []f64, transposed: bool) !void {
+fn product(threads: []std.Thread, v: []const f64, out: []f64, transposed: bool) !void {
     const n = v.len;
-    const nt = running.len;
-    for (running, 0..) |*t, k| {
-        t.* = try std.Thread.spawn(.{}, rows, .{ v, out, n * k / nt, n * (k + 1) / nt, transposed });
+    const nt = threads.len;
+    for (threads, 0..) |*thread, t| {
+        const from = n * t / nt;
+        thread.* = try std.Thread.spawn(.{}, rows, .{ v, out[from .. n * (t + 1) / nt], from, transposed });
     }
-    for (running) |t| t.join();
+    for (threads) |thread| thread.join();
 }
 
-/// BENCH_CPU (benchmark harness) when it holds a positive number, else the processors available.
-fn benchCpu() !usize {
-    if (std.c.getenv("BENCH_CPU")) |p| {
-        const n = std.fmt.parseInt(usize, std.mem.span(p), 10) catch 0;
-        if (n > 0) return n;
-    }
-    return std.Thread.getCpuCount();
+// T: BENCH_CPU when it holds a positive integer, else the number of logical processors.
+fn threadCount(bench_cpu: ?[]const u8) !usize {
+    const t = if (bench_cpu) |s| std.fmt.parseInt(usize, s, 10) catch 0 else 0;
+    return if (t > 0) t else std.Thread.getCpuCount();
 }
 
-fn originalMain() !void {
-    const n = try get_n();
-    const allocator = std.heap.c_allocator;
-    const running = try allocator.alloc(std.Thread, try benchCpu());
-    defer allocator.free(running);
-    const u = try allocator.alloc(f64, n);
-    defer allocator.free(u);
-    const v = try allocator.alloc(f64, n);
-    defer allocator.free(v);
-    const tmp = try allocator.alloc(f64, n);
-    defer allocator.free(tmp);
-    @memset(u, 1);
-    @memset(v, 0);
-    @memset(tmp, 0);
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 5500;
+    const gpa = init.gpa;
+    const threads = try gpa.alloc(std.Thread, try threadCount(init.environ_map.get("BENCH_CPU")));
+    defer gpa.free(threads);
+    const u = try gpa.alloc(f64, n);
+    defer gpa.free(u);
+    const v = try gpa.alloc(f64, n);
+    defer gpa.free(v);
+    const tmp = try gpa.alloc(f64, n);
+    defer gpa.free(tmp);
+    @memset(u, 1.0);
+    @memset(v, 0.0);
+    @memset(tmp, 0.0);
     for (0..10) |_| {
-        try product(running, u, tmp, false);
-        try product(running, tmp, v, true);
-        try product(running, v, tmp, false);
-        try product(running, tmp, u, true);
+        try product(threads, u, tmp, false);
+        try product(threads, tmp, v, true);
+        try product(threads, v, tmp, false);
+        try product(threads, tmp, u, true);
     }
-    var vbv: f64 = 0;
-    var vv: f64 = 0;
+    var vbv: f64 = 0.0;
+    var vv: f64 = 0.0;
     for (u, v) |x, y| {
         vbv += x * y;
         vv += y * y;
     }
-    const stdout = compatStdout();
-    try stdout.print("{d:.9}\n", .{std.math.sqrt(vbv / vv)});
-}
-
-fn get_n() !usize {
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const arg = arg_it.next() orelse return 5500;
-    return try std.fmt.parseInt(usize, arg, 10);
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    // printf rounds from the exact binary value, ties to even (SPEC.md §4.7); std.fmt's {d:.9} rounds
+    // the shortest round-trip digits half up, a double rounding.
+    _ = std.c.printf("%.9f\n", @sqrt(vbv / vv));
 }

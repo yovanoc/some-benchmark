@@ -1,0 +1,1 @@
+clang -ffp-contract=off {src} -o {exe} -lm

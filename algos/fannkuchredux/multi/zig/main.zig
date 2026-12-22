@@ -1,51 +1,52 @@
-// fannkuch-redux, multithreaded, the plain algorithm of the multi-thread table (see
-// multi/README.md): the n! permutations, in the counting order of the single-thread program,
-// split into BENCH_CPU contiguous blocks of indices, one std.Thread per block; each thread rebuilds
-// the generator state at the start of its block (factorial number system). The compatibility
-// block at the end ports the I/O and arguments to the std.Io API of Zig 0.17.
+// fannkuch-redux, multi table (SPEC.md, annex A.3): the single's algorithm, with the n! permutations
+// numbered in its counting order and split into T = BENCH_CPU contiguous blocks of indices
+// [n!*t/T, n!*(t+1)/T) (64-bit bounds), one thread per block (std.Thread.spawn), created once and
+// joined. Each thread rebuilds the generator state at the first index of its block (factorial
+// number system), then flips each permutation element by element as the single does; the sign of a
+// permutation's flips in the checksum follows its global index. The checksums are added and the
+// maximums combined on the main thread.
 
 const std = @import("std");
 
 const Result = struct { checksum: i64 = 0, max_flips: i32 = 0 };
 
-fn block(n: usize, first: i64, last: i64, out: *Result) void {
-    out.* = .{};
-    if (first >= last) return;
-    var perm: [16]i32 = @splat(0);
-    var perm1: [16]i32 = @splat(0);
-    var count: [16]i32 = @splat(0);
+/// bloc(first, last) of the annex: the permutations of indices first .. last-1.
+fn block(n: usize, first: u64, last: u64) Result {
+    var res: Result = .{};
+    if (first >= last) return res;
+    var perm: [16]i32 = undefined;
+    var perm1: [16]i32 = undefined;
+    var count: [16]i32 = undefined;
     for (0..n) |i| perm1[i] = @intCast(i);
     var idx = first;
-    var f: i64 = 1;
-    for (1..n) |i| f *= @intCast(i);
-    var i: usize = n - 1;
-    while (i > 0) : (i -= 1) {
-        const d = @divTrunc(idx, f);
-        idx = @rem(idx, f);
-        count[i] = @as(i32, @intCast(i + 1)) - @as(i32, @intCast(d));
-        var s: i64 = 0;
-        while (s < d) : (s += 1) {
+    var f: u64 = 1;
+    for (1..n) |i| f *= i;
+    var i = n - 1;
+    while (i >= 1) : (i -= 1) {
+        const d = idx / f;
+        idx %= f;
+        count[i] = @intCast(i + 1 - d);
+        for (0..d) |_| {
             const p0 = perm1[0];
             for (0..i) |j| perm1[j] = perm1[j + 1];
             perm1[i] = p0;
         }
-        f = @divTrunc(f, @as(i64, @intCast(i)));
+        f /= i;
     }
     var r: usize = 1;
     var p = first;
     while (true) : (p += 1) {
         @memcpy(perm[0..n], perm1[0..n]);
         var flips: i32 = 0;
-        var k: usize = @intCast(perm[0]);
-        while (k != 0) {
-            const k2 = (k + 1) >> 1;
-            for (0..k2) |q| std.mem.swap(i32, &perm[q], &perm[k - q]);
+        while (true) {
+            const k: usize = @intCast(perm[0]);
+            if (k == 0) break;
+            for (0..(k + 1) / 2) |q| std.mem.swap(i32, &perm[q], &perm[k - q]);
             flips += 1;
-            k = @intCast(perm[0]);
         }
-        out.max_flips = @max(out.max_flips, flips);
-        out.checksum += if (@rem(p, 2) == 0) flips else -flips;
-        if (p + 1 == last) return;
+        res.max_flips = @max(res.max_flips, flips);
+        res.checksum += if (p % 2 == 0) flips else -flips;
+        if (p + 1 == last) return res;
         while (true) {
             const p0 = perm1[0];
             for (0..r) |q| perm1[q] = perm1[q + 1];
@@ -58,75 +59,42 @@ fn block(n: usize, first: i64, last: i64, out: *Result) void {
     }
 }
 
-/// BENCH_CPU (benchmark harness) when it holds a positive number, else the processors available.
-fn benchCpu() !usize {
-    if (std.c.getenv("BENCH_CPU")) |p| {
-        const n = std.fmt.parseInt(usize, std.mem.span(p), 10) catch 0;
-        if (n > 0) return n;
-    }
-    return std.Thread.getCpuCount();
+fn run(n: usize, first: u64, last: u64, out: *Result) void {
+    out.* = block(n, first, last);
 }
 
-fn originalMain() !void {
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: usize = if (arg_it.next()) |a| try std.fmt.parseInt(usize, a, 10) else 11;
-    const nt = try benchCpu();
-    const allocator = std.heap.c_allocator;
-    const running = try allocator.alloc(std.Thread, nt);
-    defer allocator.free(running);
-    const results = try allocator.alloc(Result, nt);
-    defer allocator.free(results);
-    var total: i64 = 1;
-    for (2..n + 1) |i| total *= @intCast(i);
-    const ntt: i64 = @intCast(nt);
-    for (running, 0..) |*t, k| {
-        const kk: i64 = @intCast(k);
-        t.* = try std.Thread.spawn(.{}, block, .{ n, @divTrunc(total * kk, ntt), @divTrunc(total * (kk + 1), ntt), &results[k] });
+/// T of the annex: BENCH_CPU when it holds a positive integer, else the logical processors.
+fn threadCount(environ: *const std.process.Environ.Map) !u64 {
+    if (environ.get("BENCH_CPU")) |s| {
+        const t = std.fmt.parseInt(u64, s, 10) catch 0;
+        if (t > 0) return t;
     }
-    for (running) |t| t.join();
+    return try std.Thread.getCpuCount();
+}
+
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n: usize = if (args.next()) |a| try std.fmt.parseInt(usize, a, 10) else 11;
+    const nt = try threadCount(init.environ_map);
+    var total: u64 = 1;
+    for (2..n + 1) |i| total *= i;
+    const results = try init.gpa.alloc(Result, nt);
+    defer init.gpa.free(results);
+    const running = try init.gpa.alloc(std.Thread, nt);
+    defer init.gpa.free(running);
+    for (running, results, 0..) |*thread, *res, t| {
+        thread.* = try std.Thread.spawn(.{}, run, .{ n, total * t / nt, total * (t + 1) / nt, res });
+    }
+    for (running) |thread| thread.join();
     var checksum: i64 = 0;
     var max_flips: i32 = 0;
     for (results) |res| {
         checksum += res.checksum;
         max_flips = @max(max_flips, res.max_flips);
     }
-    const stdout = compatStdout();
-    try stdout.print("{d}\nPfannkuchen({d}) = {d}\n", .{ checksum, n, max_flips });
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    var buffer: [256]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    try stdout.interface.print("{d}\nPfannkuchen({d}) = {d}\n", .{ checksum, n, max_flips });
+    try stdout.interface.flush();
 }

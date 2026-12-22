@@ -1,13 +1,16 @@
-# fannkuch-redux, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-# permutations in counting order of single/c/main.c, each one copied and flipped
-# element by element; no vector, no shuffle table, no packed integer.
+# fannkuch-redux, single table (SPEC.md, annex A.3), one thread: the n! permutations of 0..n-1 in
+# the counting order of the annex (perm1 rotated by the counters count), one by one; each is copied
+# into perm and its prefix perm[0..k], k = perm[0], reversed element by element until perm[0] is 0.
+# Prints the checksum (flips added for even permutation indices, subtracted for odd ones) and the
+# maximum number of flips.
 
 import std/[os, strutils]
 
 proc main() =
   let n = if paramCount() > 0: parseInt(paramStr(1)) else: 11
   var perm, perm1, count: array[16, int32]
-  var maxFlips, checksum, permCount: int32
+  var maxFlips, checksum: int32
+  var permCount = 0
   var r = n
   for i in 0 ..< n: perm1[i] = int32(i)
   while true:
@@ -16,14 +19,13 @@ proc main() =
       dec r
     for i in 0 ..< n: perm[i] = perm1[i]
     var flips = 0'i32
-    var k = perm[0]
+    var k = int(perm[0])
     while k != 0:
-      let k2 = (k + 1) shr 1
-      for i in 0'i32 ..< k2:
+      for i in 0 ..< (k + 1) div 2:
         swap(perm[i], perm[k - i])
       inc flips
-      k = perm[0]
-    if flips > maxFlips: maxFlips = flips
+      k = int(perm[0])
+    maxFlips = max(maxFlips, flips)
     checksum += (if permCount mod 2 == 0: flips else: -flips)
     while true:
       if r == n:

@@ -1,0 +1,63 @@
+import tenor.json.JSONDocument;
+import tenor.math.Numbers;
+
+/**
+ * jsonparse, single-threaded, the plain algorithm of the single-thread table (see
+ * single/README.md): the standard JSON library of the language (tenor.json). Builds the document
+ * of n records (JsonDocument), writes it once in compact form, then parses the UTF-8 text 10 times
+ * into a tree and walks each tree recursively (counts, string bytes, integer sum, sum of 4 × each
+ * fraction). Prints the size of the text and the totals of the last walk.
+ */
+public final class JsonParse {
+    private uint64 objects;
+    private uint64 arrays;
+    private uint64 strings;
+    private uint64 stringBytes;
+    private uint64 trues;
+    private int64 integers;
+    private int64 quarters;
+
+    private void visit(JSONDocument doc, uint64 node) {
+        uint8 kind = doc.nodeKind(node);
+        if (kind == JSONDocument.KIND_OBJECT) {
+            objects = objects + 1;
+            uint64 key = doc.firstChild(node);
+            while (key != 0) {
+                stringBytes = stringBytes + doc.stringByteLength(key);
+                uint64 value = doc.nextSibling(key);
+                visit(doc, value);
+                key = doc.nextSibling(value);
+            }
+        } else if (kind == JSONDocument.KIND_ARRAY) {
+            arrays = arrays + 1;
+            uint64 element = doc.firstChild(node);
+            while (element != 0) {
+                visit(doc, element);
+                element = doc.nextSibling(element);
+            }
+        } else if (kind == JSONDocument.KIND_STRING) {
+            strings = strings + 1;
+            stringBytes = stringBytes + doc.stringByteLength(node);
+        } else if (kind == JSONDocument.KIND_INT64) {
+            integers = integers + doc.int64Value(node);
+        } else if (kind == JSONDocument.KIND_FP64) {
+            quarters = quarters + (int64) (doc.fp64Value(node) * 4.0);
+        } else if (kind == JSONDocument.KIND_TRUE) {
+            trues = trues + 1;
+        }
+    }
+
+    public static void main(String[] args) {
+        uint64 n = args.length > 0 ? Numbers.parseUint64(args[0]) : 1000;
+        uint8[] text = JsonDocument.build(n).toUtf8();
+        JsonParse last = new JsonParse();
+        for (int32 round = 0; round < 10; round = round + 1) {
+            JSONDocument doc = JSONDocument.parse(text);
+            JsonParse walk = new JsonParse();
+            walk.visit(doc, doc.root());
+            last = walk;
+        }
+        System.out.println("bytes=" + text.length + " objects=" + last.objects + " arrays=" + last.arrays + " strings=" + last.strings
+            + " stringBytes=" + last.stringBytes + " trues=" + last.trues + " integers=" + last.integers + " quarters=" + last.quarters);
+    }
+}

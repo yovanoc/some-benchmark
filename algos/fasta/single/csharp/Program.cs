@@ -1,7 +1,9 @@
-// fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
-// linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
-// search in the cumulative probabilities, the lines of 60 written one by one through a
-// BufferedStream of the standard library (default size).
+// fasta, single table (SPEC.md, annex A.4): the ALU sequence repeated over 2n nucleotides, then 3n
+// and 5n nucleotides drawn from the IUB and HOMO probabilities. One linear congruential generator
+// (seed 42), stepped once per nucleotide in output order and divided by IM in double; the
+// nucleotide is the first symbol whose cumulative probability exceeds the draw, found by a linear
+// search. Lines of 60, each written in one Write through a BufferedStream of the default size, on
+// one thread.
 
 using System.Text;
 
@@ -11,7 +13,6 @@ public static class Program
     const int IA = 3877;
     const int IC = 29573;
     const int LINE = 60;
-    static int seed = 42;
 
     static readonly byte[] ALU = Encoding.ASCII.GetBytes(
         "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG" +
@@ -22,6 +23,9 @@ public static class Program
         "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC" +
         "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA");
 
+    // seed < IM, so seed * IA + IC < 2^31: the signed int gives the annex's unsigned 32-bit values.
+    static int seed = 42;
+
     static double RandomNext()
     {
         seed = (seed * IA + IC) % IM;
@@ -30,7 +34,8 @@ public static class Program
 
     static void Repeat(Stream output, string header, int count)
     {
-        output.Write(Encoding.ASCII.GetBytes(header));
+        byte[] head = Encoding.ASCII.GetBytes(header);
+        output.Write(head, 0, head.Length);
         byte[] line = new byte[LINE + 1];
         int pos = 0;
         while (count > 0)
@@ -47,18 +52,19 @@ public static class Program
         }
     }
 
-    static void Random(Stream output, string header, string symbolText, double[] probabilities, int count)
+    static void RandomFasta(Stream output, string header, string symbolText, double[] probabilities, int count)
     {
         byte[] symbols = Encoding.ASCII.GetBytes(symbolText);
-        int k = symbols.Length;
-        double[] cumulative = new double[k];
+        double[] cumulative = new double[probabilities.Length];
         double sum = 0;
-        for (int i = 0; i < k; i++)
+        for (int i = 0; i < probabilities.Length; i++)
         {
             sum += probabilities[i];
             cumulative[i] = sum;
         }
-        output.Write(Encoding.ASCII.GetBytes(header));
+        byte[] head = Encoding.ASCII.GetBytes(header);
+        output.Write(head, 0, head.Length);
+        int k = symbols.Length;
         byte[] line = new byte[LINE + 1];
         while (count > 0)
         {
@@ -84,9 +90,9 @@ public static class Program
         int n = args.Length > 0 ? int.Parse(args[0]) : 1000;
         using var output = new BufferedStream(Console.OpenStandardOutput());
         Repeat(output, ">ONE Homo sapiens alu\n", n * 2);
-        Random(output, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
+        RandomFasta(output, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
             new[] { 0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 }, n * 3);
-        Random(output, ">THREE Homo sapiens frequency\n", "acgt",
+        RandomFasta(output, ">THREE Homo sapiens frequency\n", "acgt",
             new[] { 0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008 }, n * 5);
         output.Flush();
     }

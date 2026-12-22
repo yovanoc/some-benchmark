@@ -5,7 +5,3 @@ edition = "2021"
 publish = false
 rust-version = "1.84"
 resolver = "3"
-
-[dependencies]
-# preserve_order: members kept in insertion order (IndexMap), like every other version.
-serde_json = { version = "1", features = ["preserve_order"] }

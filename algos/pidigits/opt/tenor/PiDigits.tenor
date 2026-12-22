@@ -1,54 +1,345 @@
-import tenor.math.BigInteger;
+// pidigits, opt (SPEC.md, §5.4 and annex A.10): a copy of the single program. The spigot is
+// sequential, each term needing the previous one, and no family of §5.4 is expected to win 3 % on
+// it: see JOURNAL.md, opt table. The single's description follows.
+//
+// pidigits, single (SPEC.md, annex A.10): Gibbons' spigot on multiprecision integers. For each term
+// k: acc = (acc + 2 * num) * (2k + 1), den = den * (2k + 1), num = num * k; when num <= acc, two
+// long divisions d3 = (3 * num + acc) / den and d4 = (4 * num + acc) / den; when they agree, d3 is
+// the next digit, printed (10 a line, then a tab and the count) and taken out:
+// acc = (acc - d3 * den) * 10, num = num * 10.
+// The arithmetic is written here: magnitudes in uint32 limbs in base 2^32, least significant first,
+// no leading zero limb, in an array that at least doubles when it runs out of room, plus a sign
+// that only acc uses; the six numbers acc, num, den, t, d3 and d4 are created once and every
+// operation writes its result into the array of its variable; uint64 intermediate products and
+// carries; one-pass addition and subtraction, multiplication by a one-limb number; Knuth's
+// algorithm D for the long division, whose normalized copies are the only arrays allocated in the
+// loop. The output goes through System.out, the standard buffered writer.
+
 import tenor.math.Numbers;
 
-/**
- * pidigits, optimized table (see algos/OPT.md): the program of the single-thread table, since no
- * feature of the optimized table applies to this sequential computation; as there (see
- * single/README.md): the spigot of Gibbons (num, acc, den), one term per step and one digit test
- * with two divisions, with the multiprecision integers of the standard library
- * (tenor.math.BigInteger).
- */
 public class PiDigits {
+    /**
+     * An integer: magnitude d[0..n), least significant limb first, d[n - 1] != 0 (n = 0 for zero),
+     * and a sign (zero is positive).
+     */
+    static final class Big {
+        uint32[] d;
+        uint64 n;
+        boolean neg;
+
+        Big(uint32 v) {
+            d = new uint32[1];
+            d[0] = v;
+            n = 1;
+            trim();
+        }
+
+        void trim() {
+            while (n > 0 and d[n - 1] == 0) {
+                n = n - 1;
+            }
+        }
+
+        /**
+         * Sets the length to len limbs, the first ones kept and the new ones zero; the array at
+         * least doubles when it runs out of room.
+         */
+        void resize(uint64 len) {
+            if (len > d.length) {
+                uint32[] bigger = new uint32[len > 2 * d.length ? len : 2 * d.length];
+                System.arraycopy(d, 0, bigger, 0, n);
+                d = bigger;
+            }
+            for (uint64 i = n; i < len; i = i + 1) {
+                d[i] = 0;
+            }
+            n = len;
+        }
+
+        void push(uint32 v) {
+            resize(n + 1);
+            d[n - 1] = v;
+        }
+
+        /** |this| = |this| + |y|: one pass, carry propagated. */
+        void addAbs(Big y) {
+            if (n < y.n) {
+                resize(y.n);
+            }
+            uint32[] x = d;
+            uint32[] yd = y.d;
+            uint64 carry = 0;
+            uint64 i = 0;
+            while (i < y.n) {
+                uint64 s = (uint64) x[i] + (uint64) yd[i] + carry;
+                x[i] = (uint32) s;
+                carry = s >> 32;
+                i = i + 1;
+            }
+            while (i < n) {
+                uint64 s = (uint64) x[i] + carry;
+                x[i] = (uint32) s;
+                carry = s >> 32;
+                i = i + 1;
+            }
+            if (carry != 0) {
+                push((uint32) carry);
+            }
+        }
+
+        /** |this| = |this| - |y|, |this| >= |y|: one pass, borrow propagated. */
+        void subAbs(Big y) {
+            uint32[] x = d;
+            uint32[] yd = y.d;
+            uint64 borrow = 0;
+            uint64 i = 0;
+            while (i < y.n) {
+                uint64 t = (uint64) x[i] - (uint64) yd[i] - borrow;
+                x[i] = (uint32) t;
+                borrow = t >> 63;
+                i = i + 1;
+            }
+            while (i < n) {
+                uint64 t = (uint64) x[i] - borrow;
+                x[i] = (uint32) t;
+                borrow = t >> 63;
+                i = i + 1;
+            }
+            trim();
+        }
+
+        /** |this| = |y| - |this|, |y| >= |this|: one pass, borrow propagated. */
+        void rsubAbs(Big y) {
+            resize(y.n);
+            uint32[] x = d;
+            uint32[] yd = y.d;
+            uint64 borrow = 0;
+            for (uint64 i = 0; i < y.n; i = i + 1) {
+                uint64 t = (uint64) yd[i] - (uint64) x[i] - borrow;
+                x[i] = (uint32) t;
+                borrow = t >> 63;
+            }
+            trim();
+        }
+
+        /**
+         * this = this + y (yneg false) or this - y (yneg true), y >= 0: equal signs add the
+         * magnitudes, else the smaller magnitude is subtracted from the larger, which gives its sign.
+         */
+        void addSigned(Big y, boolean yneg) {
+            if (neg == yneg) {
+                addAbs(y);
+            } else if (cmpAbs(this, y) >= 0) {
+                subAbs(y);
+            } else {
+                rsubAbs(y);
+                neg = yneg;
+            }
+            if (n == 0) {
+                neg = false;
+            }
+        }
+
+        /** this = a * m, a >= 0: one pass, 64-bit carry. */
+        void mulFrom(Big a, uint32 m) {
+            resize(a.n);
+            uint32[] x = d;
+            uint32[] ad = a.d;
+            uint64 carry = 0;
+            for (uint64 i = 0; i < a.n; i = i + 1) {
+                uint64 p = (uint64) ad[i] * (uint64) m + carry;
+                x[i] = (uint32) p;
+                carry = p >> 32;
+            }
+            if (carry != 0) {
+                push((uint32) carry);
+            }
+            trim(); // m = 0
+        }
+
+        /** this = this * m: one pass, 64-bit carry; the sign stays. */
+        void mulSmall(uint32 m) {
+            uint32[] x = d;
+            uint64 carry = 0;
+            for (uint64 i = 0; i < n; i = i + 1) {
+                uint64 p = (uint64) x[i] * (uint64) m + carry;
+                x[i] = (uint32) p;
+                carry = p >> 32;
+            }
+            if (carry != 0) {
+                push((uint32) carry);
+            }
+            trim(); // m = 0
+        }
+
+        /** this = this / m, this >= 0: one pass from the most significant limb. */
+        void divSmall(uint32 m) {
+            uint32[] x = d;
+            uint64 mm = (uint64) m;
+            uint64 rem = 0;
+            uint64 i = n;
+            while (i > 0) {
+                i = i - 1;
+                uint64 cur = rem << 32 | (uint64) x[i];
+                x[i] = (uint32) (cur / mm);
+                rem = cur % mm;
+            }
+            trim();
+        }
+
+        /**
+         * this = this / b, this >= 0 and b > 0, truncated: 0 if this < b, divSmall if b has one
+         * limb, else Knuth's algorithm D (TAOCP vol. 2, 4.3.1) in base 2^32 on copies of this and b
+         * shifted left until the top bit of b is set, the quotient written into this array.
+         */
+        void div(Big b) {
+            if (cmp(this, b) < 0) {
+                n = 0;
+                return;
+            }
+            if (b.n == 1) {
+                divSmall(b.d[0]);
+                return;
+            }
+            uint64 m = n;
+            uint64 bn = b.n;
+            uint32[] a = d;
+            uint32[] v = b.d;
+            uint64 s = 0;
+            while ((v[bn - 1] << s) < 0x80000000) {
+                s = s + 1;
+            }
+            // Shifts on uint64: by 32 (s = 0) they give 0.
+            uint32[] vn = new uint32[bn];
+            for (uint64 i = bn - 1; i > 0; i = i - 1) {
+                vn[i] = (uint32) (((uint64) v[i] << s) | ((uint64) v[i - 1] >> (32 - s)));
+            }
+            vn[0] = (uint32) ((uint64) v[0] << s);
+            uint32[] un = new uint32[m + 1];
+            un[m] = (uint32) ((uint64) a[m - 1] >> (32 - s));
+            for (uint64 i = m - 1; i > 0; i = i - 1) {
+                un[i] = (uint32) (((uint64) a[i] << s) | ((uint64) a[i - 1] >> (32 - s)));
+            }
+            un[0] = (uint32) ((uint64) a[0] << s);
+            n = m - bn + 1; // every quotient limb is written below
+            uint64 vtop = (uint64) vn[bn - 1];
+            uint64 vnext = (uint64) vn[bn - 2];
+            uint64 j = m - bn + 1;
+            while (j > 0) {
+                j = j - 1;
+                // Estimate from the two top limbs, corrected by the next limb of the divisor.
+                uint64 top = ((uint64) un[j + bn] << 32) | (uint64) un[j + bn - 1];
+                uint64 qhat = top / vtop;
+                uint64 rhat = top % vtop;
+                while ((qhat >> 32) != 0 or qhat * vnext > ((rhat << 32) | (uint64) un[j + bn - 2])) {
+                    qhat = qhat - 1;
+                    rhat = rhat + vtop;
+                    if ((rhat >> 32) != 0) {
+                        break;
+                    }
+                }
+                // un[j..j+bn] -= qhat * vn
+                uint64 carry = 0;
+                uint64 borrow = 0;
+                for (uint64 i = 0; i < bn; i = i + 1) {
+                    uint64 p = qhat * (uint64) vn[i] + carry;
+                    carry = p >> 32;
+                    uint64 t = (uint64) un[j + i] - (p & 0xFFFFFFFF) - borrow;
+                    un[j + i] = (uint32) t;
+                    borrow = t >> 63;
+                }
+                uint64 last = (uint64) un[j + bn] - carry - borrow;
+                un[j + bn] = (uint32) last;
+                if ((last >> 63) != 0) {
+                    // qhat was one too large: add the divisor back.
+                    qhat = qhat - 1;
+                    carry = 0;
+                    for (uint64 i = 0; i < bn; i = i + 1) {
+                        uint64 sum = (uint64) un[j + i] + (uint64) vn[i] + carry;
+                        un[j + i] = (uint32) sum;
+                        carry = sum >> 32;
+                    }
+                    un[j + bn] = (uint32) ((uint64) un[j + bn] + carry);
+                }
+                a[j] = (uint32) qhat;
+            }
+            trim();
+        }
+    }
+
+    /** Magnitudes: number of limbs, then limbs from the most significant. */
+    static int32 cmpAbs(Big a, Big b) {
+        if (a.n != b.n) {
+            return a.n < b.n ? -1 : 1;
+        }
+        uint64 i = a.n;
+        while (i > 0) {
+            i = i - 1;
+            if (a.d[i] != b.d[i]) {
+                return a.d[i] < b.d[i] ? -1 : 1;
+            }
+        }
+        return 0;
+    }
+
+    /** Sign, then magnitudes. */
+    static int32 cmp(Big a, Big b) {
+        if (a.neg != b.neg) {
+            return a.neg ? -1 : 1;
+        }
+        return a.neg ? cmpAbs(b, a) : cmpAbs(a, b);
+    }
+
     public static void main(String[] args) {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 27;
-        BigInteger num = BigInteger.ONE;
-        BigInteger acc = BigInteger.ZERO;
-        BigInteger den = BigInteger.ONE;
-        StringBuilder line = new StringBuilder();
-        StringBuilder out = new StringBuilder();
+        Big num = new Big(1);
+        Big acc = new Big(0);
+        Big den = new Big(1);
+        Big t = new Big(0);
+        Big d3 = new Big(0);
+        Big d4 = new Big(0);
+        uint32 k = 0;
         int32 i = 0;
-        int64 k = 0;
+        uint8[] digitByte = new uint8[1];
         while (i < n) {
             k = k + 1;
-            int64 k2 = 2 * k + 1;
-            acc = acc.add(num.multiply(2)).multiply(k2);
-            den = den.multiply(k2);
-            num = num.multiply(k);
-            if (num.compareTo(acc) > 0) {
+            uint32 k2 = 2 * k + 1;
+            t.mulFrom(num, 2); // acc = (acc + 2 * num) * k2
+            acc.addSigned(t, false);
+            acc.mulSmall(k2);
+            den.mulSmall(k2);
+            num.mulSmall(k);
+            if (cmp(num, acc) > 0) {
+                continue; // true too when acc < 0
+            }
+            d3.mulFrom(num, 3); // d3 = (3 * num + acc) / den, acc >= num > 0 here
+            d3.addAbs(acc);
+            d3.div(den);
+            d4.mulFrom(num, 4); // d4 = (4 * num + acc) / den
+            d4.addAbs(acc);
+            d4.div(den);
+            if (cmp(d3, d4) != 0) {
                 continue;
             }
-            BigInteger d3 = num.multiply(3).add(acc).divide(den);
-            BigInteger d4 = num.multiply(4).add(acc).divide(den);
-            if (d3.compareTo(d4) != 0) {
-                continue;
-            }
-            int32 digit = d3.toInt32Exact();
-            line.append((char) (48 + digit));
+            uint32 digit = d3.n > 0 ? d3.d[0] : 0;
+            digitByte[0] = (uint8) (48 + digit);
+            System.out.write(digitByte, 0, 1);
             i = i + 1;
             if (i % 10 == 0) {
-                out.append(line.toString() + "\t:" + i + "\n");
-                line = new StringBuilder();
+                System.out.print("\t:" + i + "\n");
             }
-            acc = acc.subtract(den.multiply((int64) digit)).multiply(10);
-            num = num.multiply(10);
+            t.mulFrom(den, digit); // acc = (acc - d3 * den) * 10
+            acc.addSigned(t, true);
+            acc.mulSmall(10);
+            num.mulSmall(10);
         }
-        if (i % 10 != 0) {
-            while (line.length() < 10) {
-                line.append(" ");
+        if (i % 10 != 0) { // pad the last line to 10 characters
+            StringBuilder pad = new StringBuilder();
+            for (int32 p = i % 10; p < 10; p = p + 1) {
+                pad.append(' ');
             }
-            out.append(line.toString() + "\t:" + i + "\n");
+            System.out.print(pad.toString() + "\t:" + i + "\n");
         }
-        System.out.print(out.toString());
         System.out.flush();
     }
 }

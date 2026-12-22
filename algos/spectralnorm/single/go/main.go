@@ -1,11 +1,12 @@
-// spectral-norm, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-// A(i, j) computed and divided for each element, one scalar sum per row. Each product added to a
-// sum is converted with float64(...), which the Go specification defines as rounding: the
-// compiler may not fuse it into an FMA (IEEE-strict arithmetic, as the other programs).
+// spectral-norm, single table (SPEC.md, annex A.13), one thread: 10 rounds of v = AᵗA·u, u = AᵗA·v,
+// with A(i, j) = 1 / ((i+j)(i+j+1)/2 + i + 1), the denominator computed in integers then divided
+// for each element (no cached matrix, no approximate reciprocal), and one scalar sum per row in the
+// order j = 0 … n-1; then sqrt(u·v / v·v), each dot product a single sum in index order, printed
+// with 9 decimals. Every product added to a sum is converted with float64(), which forbids Go to
+// fuse them into a multiply-add (SPEC.md §4.7).
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"math"
 	"os"
@@ -17,22 +18,20 @@ func a(i, j int) float64 {
 }
 
 func av(v, out []float64) {
-	n := len(v)
-	for i := 0; i < n; i++ {
+	for i := range out {
 		s := 0.0
-		for j := 0; j < n; j++ {
-			s += float64(a(i, j) * v[j])
+		for j, x := range v {
+			s += float64(a(i, j) * x)
 		}
 		out[i] = s
 	}
 }
 
 func atv(v, out []float64) {
-	n := len(v)
-	for i := 0; i < n; i++ {
+	for i := range out {
 		s := 0.0
-		for j := 0; j < n; j++ {
-			s += float64(a(j, i) * v[j])
+		for j, x := range v {
+			s += float64(a(j, i) * x)
 		}
 		out[i] = s
 	}
@@ -46,24 +45,25 @@ func atav(v, out, tmp []float64) {
 func main() {
 	n := 5500
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	u := make([]float64, n)
 	v := make([]float64, n)
 	tmp := make([]float64, n)
 	for i := range u {
-		u[i] = 1
+		u[i] = 1.0
 	}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		atav(u, v, tmp)
 		atav(v, u, tmp)
 	}
 	vbv, vv := 0.0, 0.0
-	for i := 0; i < n; i++ {
+	for i := range u {
 		vbv += float64(u[i] * v[i])
 		vv += float64(v[i] * v[i])
 	}
-	out := bufio.NewWriter(os.Stdout)
-	fmt.Fprintf(out, "%.9f\n", math.Sqrt(vbv/vv))
-	out.Flush()
+	fmt.Printf("%.9f\n", math.Sqrt(vbv/vv))
 }

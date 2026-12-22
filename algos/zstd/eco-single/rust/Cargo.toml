@@ -1,0 +1,12 @@
+[package]
+name = "zstd-rust-eco-single"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.84"
+resolver = "3"
+
+# The zstd crate (SPEC §6.4): binding of libzstd, whose C sources zstd-sys builds; without the
+# zstdmt feature libzstd has no worker threads.
+[dependencies]
+zstd = "=0.14.5"

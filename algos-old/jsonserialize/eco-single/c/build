@@ -1,0 +1,1 @@
+clang -Iexamples/algos/jsonparse/eco-single/c/include {src} examples/algos/jsonparse/eco-single/c/include/yyjson.c -o {exe}

@@ -1,0 +1,63 @@
+// regex-redux, écosystème eco-single (SPEC.md, annex A.11), one thread, with the standard regular
+// expressions of the language (tenor.util.regex, default options): the whole standard input read,
+// the headers and newlines removed (">.*\n|\n" replaced by nothing), the nine variants counted
+// (task i, 1 to 9: disjoint matches, left to right), then task 0: the five IUB replacements applied
+// one after the other. Each pattern is compiled where it is used. Prints the count of each variant,
+// then the lengths of the input, of the cleaned sequence and of the replaced one.
+
+import tenor.io.IOException;
+import tenor.util.regex.Matcher;
+import tenor.util.regex.Pattern;
+
+public class RegexRedux {
+    static final String[] VARIANTS = ["agggtaaa|tttaccct", "[cgt]gggtaaa|tttaccc[acg]",
+        "a[act]ggtaaa|tttacc[agt]t", "ag[act]gtaaa|tttac[agt]ct", "agg[act]taaa|ttta[agt]cct",
+        "aggg[acg]aaa|ttt[cgt]ccct", "agggt[cgt]aa|tt[acg]accct", "agggta[cgt]a|t[acg]taccct",
+        "agggtaa[cgt]|[acg]ttaccct"];
+    static final String[] PATTERNS = ["tHa[Nt]", "aND|caN|Ha[DS]|WaS", "a[NSt]|BY", "<[^>]*>", "\\|[^|][^|]*\\|"];
+    static final String[] REPLACEMENTS = ["<4>", "<3>", "<2>", "|", "-"];
+
+    /** The disjoint matches of pattern in seq, left to right; the pattern is compiled here. */
+    static int64 count(String pattern, String seq) {
+        Matcher m = Pattern.compile(pattern).matcher(seq);
+        int64 n = 0;
+        while (m.find()) {
+            n = n + 1;
+        }
+        return n;
+    }
+
+    /** seq with every disjoint match of pattern replaced; the pattern is compiled here. */
+    static String replace(String pattern, String replacement, String seq) {
+        return Pattern.compile(pattern).matcher(seq).replaceAll(replacement);
+    }
+
+    /** Task 0: the five replacements, one after the other; task i (1 to 9): variant i - 1. */
+    static int64 task(uint64 i, String seq) {
+        if (i != 0) {
+            return count(VARIANTS[i - 1], seq);
+        }
+        String s = seq;
+        for (uint64 r = 0; r < PATTERNS.length; r = r + 1) {
+            s = replace(PATTERNS[r], REPLACEMENTS[r], s);
+        }
+        return (int64) s.length();
+    }
+
+    public static void main(String[] args) throws IOException {
+        String input = String.fromUtf8(System.in.readAllBytes());
+        String seq = replace(">.*\n|\n", "", input); // headers and newlines
+        int64[] results = new int64[10];
+        for (uint64 i = 1; i < 10; i = i + 1) {
+            results[i] = task(i, seq);
+        }
+        results[0] = task(0, seq);
+        StringBuilder out = new StringBuilder();
+        for (uint64 i = 0; i < 9; i = i + 1) {
+            out.append(VARIANTS[i]).append(" ").append(results[i + 1]).append("\n");
+        }
+        out.append("\n" + input.length() + "\n" + seq.length() + "\n" + results[0] + "\n");
+        System.out.print(out.toString());
+        System.out.flush();
+    }
+}

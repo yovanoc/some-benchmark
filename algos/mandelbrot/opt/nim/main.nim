@@ -1,21 +1,27 @@
-# mandelbrot, optimized table (see algos/OPT.md), the multi-thread algorithm: the single-thread
-# algorithm on blocks of contiguous rows (64 per thread) taken dynamically by BENCH_CPU threads
-# (std/typedthreads) from an atomic counter, the image kept in memory and written once all the
-# threads are joined.
+# mandelbrot, langage pur, opt (SPEC.md, annex A.8 and §5.4): the single algorithm (each pixel
+# iterated on its own in scalar 64-bit floating point, at most 50 iterations, escape test after
+# each one, 8 pixels per byte) on standard threads with a dynamic split (§5.4, family 1): the
+# image, kept in memory (a seq reached through a pointer, its bounds checks kept), is cut into
+# 64 * T blocks of contiguous rows, and T = BENCH_CPU threads (default: the logical processors;
+# std/typedthreads, created then joined) take them one at a time from an atomic counter
+# (std/atomics), so the heavy rows across the middle of the set are shared out instead of falling
+# to the middle blocks of the multi's static split. The main thread then writes the image row by
+# row through stdout (a File, buffered by the C library), as the single does. No FMA:
+# -ffp-contract=off in nimflags.
 
 import std/[atomics, cpuinfo, os, strutils, typedthreads]
 
 const Iterations = 50
 
-type Job = object
-  n, first, last: int
-  image: ptr UncheckedArray[uint8]
+type Work = object
+  n, blocks: int
+  next: ptr Atomic[int]
+  image: ptr seq[uint8]
 
-proc rows(job: Job) {.thread.} =
-  let n = job.n
+proc rows(n, first, last: int, image: ptr seq[uint8]) =
   let rowBytes = (n + 7) div 8
   let inv = 2.0 / float64(n)
-  for y in job.first ..< job.last:
+  for y in first ..< last:
     let ci = float64(y) * inv - 1.0
     for x in 0 ..< n:
       let cr = float64(x) * inv - 1.5
@@ -29,36 +35,37 @@ proc rows(job: Job) {.thread.} =
         inc i
       if tr + ti <= 4.0:
         let k = y * rowBytes + x div 8
-        job.image[k] = job.image[k] or uint8(0x80 shr (x mod 8))
+        image[][k] = image[][k] or (0x80'u8 shr (x mod 8))
 
-type Worker = object
-  n, blocks: int
-  next: ptr Atomic[int]
-  image: ptr UncheckedArray[uint8]
-
-proc work(w: Worker) {.thread.} =
+proc worker(w: Work) {.thread.} =
   ## Takes blocks of rows from the shared counter until none is left.
   while true:
     let b = w.next[].fetchAdd(1, moRelaxed)
     if b >= w.blocks: break
-    rows(Job(n: w.n, first: w.n * b div w.blocks, last: w.n * (b + 1) div w.blocks, image: w.image))
+    rows(w.n, w.n * b div w.blocks, w.n * (b + 1) div w.blocks, w.image)
 
-proc threads(): int =
-  result = try: parseInt(getEnv("BENCH_CPU")) except ValueError: 0
-  if result <= 0: result = countProcessors()
+proc threadCount(): int =
+  ## BENCH_CPU when it holds a positive integer, else the logical processors.
+  try:
+    result = parseInt(getEnv("BENCH_CPU"))
+  except ValueError:
+    result = 0
+  if result <= 0:
+    result = max(countProcessors(), 1)
 
 proc main() =
   let n = if paramCount() > 0: parseInt(paramStr(1)) else: 200
-  let nt = threads()
-  var image = newSeq[uint8]((n + 7) div 8 * n)
+  let nt = threadCount()
+  let rowBytes = (n + 7) div 8
+  var image = newSeq[uint8](n * rowBytes)
   var next: Atomic[int]
-  next.store(0)
-  var running = newSeq[Thread[Worker]](nt)
+  var running = newSeq[Thread[Work]](nt)
   for t in 0 ..< nt:
-    createThread(running[t], work, Worker(n: n, blocks: 64 * nt, next: addr next,
-      image: cast[ptr UncheckedArray[uint8]](addr image[0])))
+    createThread(running[t], worker,
+      Work(n: n, blocks: 64 * nt, next: addr next, image: addr image))
   joinThreads(running)
-  stdout.write("P4\n" & $n & " " & $n & "\n")
-  discard stdout.writeBuffer(addr image[0], image.len)
+  stdout.write("P4\n", n, " ", n, "\n")
+  for y in 0 ..< n:
+    discard stdout.writeBytes(image, y * rowBytes, rowBytes)
 
 main()

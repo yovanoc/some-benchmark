@@ -1,9 +1,11 @@
-# fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
-# linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
-# search in the cumulative probabilities, the lines of 60 written one by one to stdout (a File,
-# buffered by the C library).
+# fasta, single table (SPEC.md, annex A.4): the ALU sequence repeated over 2n nucleotides, then 3n
+# and 5n nucleotides drawn from the IUB and HOMO probabilities. One linear congruential generator
+# (seed 42), stepped once per nucleotide in output order and divided by IM in float64; the
+# nucleotide is the first symbol whose cumulative probability exceeds the draw, found by a linear
+# search. Lines of 60, each written in one writeBuffer to stdout (a File, buffered by the C
+# library), on one thread.
 
-import std/[os, strutils]
+import std/[os, strutils, syncio]
 
 const
   IM = 139968'u32
@@ -24,7 +26,7 @@ proc randomNext(): float64 =
   seed = (seed * IA + IC) mod IM
   float64(seed) / float64(IM)
 
-proc repeat(header: string, count: int) =
+proc repeatFasta(header: string, count: int) =
   stdout.write(header)
   var line: array[LINE + 1, char]
   var pos = 0
@@ -38,7 +40,7 @@ proc repeat(header: string, count: int) =
     discard stdout.writeBuffer(addr line[0], n + 1)
     left -= n
 
-proc random(header: string, symbols: string, probabilities: openArray[float64], count: int) =
+proc randomFasta(header, symbols: string, probabilities: openArray[float64], count: int) =
   var cumulative = newSeq[float64](probabilities.len)
   var sum = 0.0
   for i, p in probabilities:
@@ -61,9 +63,9 @@ proc random(header: string, symbols: string, probabilities: openArray[float64], 
     left -= n
 
 let n = if paramCount() > 0: parseInt(paramStr(1)) else: 1000
-repeat(">ONE Homo sapiens alu\n", n * 2)
-random(">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
+repeatFasta(">ONE Homo sapiens alu\n", n * 2)
+randomFasta(">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
   [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02], n * 3)
-random(">THREE Homo sapiens frequency\n", "acgt",
+randomFasta(">THREE Homo sapiens frequency\n", "acgt",
   [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], n * 5)
 stdout.flushFile()

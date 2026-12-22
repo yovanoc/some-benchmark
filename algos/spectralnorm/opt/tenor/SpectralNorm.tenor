@@ -1,15 +1,19 @@
-// Optimized table (see algos/OPT.md): the program of the multi-thread table. The matrix-vector
-// products on a ThreadPool measured slower on this input (1.21 s against 1.17 s: the rows all
-// cost the same, a pool gains nothing over the threads of the multi program), and an optimized
-// program is never slower than the single and multi programs of its language.
+// spectral-norm, opt (SPEC.md, §5.4 and annex A.13): a copy of the multi program. The one family 1
+// gain open to it, threads created once and a barrier between the 40 products, needs a barrier from
+// the standard library, and tenor.util.concurrent has none; its ThreadPool was slower than one
+// Thread per block (1.21 s against 1.17 s): see JOURNAL.md, opt table. The multi's description
+// follows.
 //
-import tenor.math.Numbers;
+// spectral-norm, multi table (SPEC.md, annex A.13): the single's algorithm (A(i, j) divided for each
+// element, one scalar sum per row in the order j = 0 … n-1), with each of the 40 matrix-vector
+// products split into T = BENCH_CPU blocks of contiguous rows [n*t/T, n*(t+1)/T), one Thread per
+// block, created then joined for every product. The dot products and the output are computed on
+// the main thread as in the single, so the result does not depend on T.
 
-/**
- * spectral-norm, multithreaded, the plain algorithm of the multi-thread table (see
- * multi/README.md): the single-thread algorithm, each matrix-vector product split into BENCH_CPU
- * blocks of contiguous rows, one Thread per block, started then joined for every product.
- */
+import tenor.math.BigDecimal;
+import tenor.math.Numbers;
+import tenor.math.RoundingMode;
+
 public class SpectralNorm {
     static fp64 a(int32 i, int32 j) {
         return 1.0 / (fp64) ((i + j) * (i + j + 1) / 2 + i + 1);
@@ -71,6 +75,13 @@ public class SpectralNorm {
         }
     }
 
+    // x with 9 decimals, rounded half to even from its exact binary value; a negative value keeps
+    // its sign when it rounds to zero, as with printf (SPEC.md §4.7).
+    static String format(fp64 x) {
+        String s = BigDecimal.fromExact(x).setScale(9, RoundingMode.HALF_EVEN).toPlainString();
+        return (x < 0.0 or 1.0 / x < 0.0) and (not s.startsWith("-")) ? "-" + s : s;
+    }
+
     public static void main(String[] args) throws InterruptedException {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 5500;
         int32 nt = threads();
@@ -92,6 +103,6 @@ public class SpectralNorm {
             vbv = vbv + u[i] * v[i];
             vv = vv + v[i] * v[i];
         }
-        System.out.println(Fixed.nine(Math.sqrt(vbv / vv)));
+        System.out.println(format(Math.sqrt(vbv / vv)));
     }
 }

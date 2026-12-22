@@ -30,8 +30,9 @@ func (b *Builder) tenor() {
 var (
 	examples   = regexp.MustCompile(`(^| |-I)examples/`)
 	usesOpenMP = regexp.MustCompile(`(?m)^\s*#\s*(pragma\s+omp\b|include\s*<omp\.h>)`)
-	// Every optimization option of a build file: the common level -O3 replaces them all.
-	optFlags   = regexp.MustCompile(` -(O[0-9a-z]*|march=[^ ]+|mtune=[^ ]+|mcpu=[^ ]+|flto[^ ]*|ffast-math|funroll-loops|fomit-frame-pointer|fprofile-[^ ]+|ffp-contract=[^ ]+)\b`)
+	// Every optimization option of a build file: the common level -O3 replaces them all. Strict
+	// floating point (-ffp-contract=off) stays: SPEC.md §4.7 and §7.
+	optFlags   = regexp.MustCompile(` -(O[0-9a-z]*|march=[^ ]+|mtune=[^ ]+|mcpu=[^ ]+|flto[^ ]*|ffast-math|funroll-loops|fomit-frame-pointer|fprofile-[^ ]+|ffp-contract=(?:fast|on))\b`)
 	winInclude = regexp.MustCompile(` -I[A-Za-z]:[^ ]*`)
 	winLibs    = regexp.MustCompile(` -l(ws2_32|rpcrt4|mswsock|psapi|omp)\b`)
 	static     = regexp.MustCompile(` -static\b`)
@@ -352,7 +353,9 @@ programs:
 		}
 		if b.logged(p.Label, "javac", "-nowarn", "-cp", cp, "-d", filepath.Join(out, "classes"), filepath.Join(out, class+".java")) {
 			argv := append([]string{"java"}, b.JavaOpts...)
-			b.writeRun(p.Label, append(argv, "--sun-misc-unsafe-memory-access=allow", "-cp", cp, class)...)
+			// Native access (JNI or java.lang.foreign: zstd-jni) without the JDK 24+ warning, and
+			// still allowed when a JDK denies it by default (JEP 472).
+			b.writeRun(p.Label, append(argv, "--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED", "-cp", cp, class)...)
 			ui.OK(p.Label, "JIT (C2)")
 		}
 	}

@@ -1,0 +1,44 @@
+import tenor.math.Numbers;
+import tenor.time.Duration;
+import tenor.util.concurrent.AtomicInt64;
+
+/**
+ * Virtual threads (21P): n threads each yield 10 times, sleep 1 ms, then add their index to a shared sum;
+ * the main thread joins them all. Measures creation, switches, timers and joins.
+ */
+final class Worker implements Runnable {
+    private final AtomicInt64 sum;
+    private final int64 index;
+
+    Worker(AtomicInt64 sum, int64 index) {
+        this.sum = sum;
+        this.index = index;
+    }
+
+    public void run() {
+        for (int32 k = 0; k < 10; k = k + 1) {
+            Thread.yield();
+        }
+        try {
+            Thread.sleep(Duration.ofMillis(1));
+        } catch (InterruptedException e) {
+            return;
+        }
+        sum.addAndGet(index);
+    }
+}
+
+public class VirtualThreads {
+    public static void main(String[] args) throws Exception {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 100000;
+        AtomicInt64 sum = new AtomicInt64(0);
+        VirtualThread[] threads = new VirtualThread[n];
+        for (int32 i = 0; i < n; i = i + 1) {
+            threads[i] = VirtualThread.spawn(new Worker(sum, i));
+        }
+        for (int32 i = 0; i < n; i = i + 1) {
+            threads[i].join();
+        }
+        System.out.println("virtual threads: " + n + ", sum: " + sum.get());
+    }
+}

@@ -1,11 +1,12 @@
+// fannkuch-redux, multi table (SPEC.md, annex A.3): the single's algorithm (each permutation copied
+// into perm and flipped element by element) on the n! permutations numbered in the single's
+// counting order, split into T = BENCH_CPU contiguous blocks of indices [n!*t/T, n!*(t+1)/T), one
+// Thread per block, created once then joined. Each thread rebuilds the generator state at its first
+// index (factorial number system); the sign of a permutation's flips follows its global index, so
+// the 64-bit sums give the single's output for any T.
+
 import tenor.math.Numbers;
 
-/**
- * fannkuch-redux, multithreaded, the plain algorithm of the multi-thread table (see
- * multi/README.md): the n! permutations, in the counting order of the single-thread program,
- * split into BENCH_CPU contiguous blocks of indices, one Thread per block; each thread rebuilds
- * the generator state at the start of its block (factorial number system).
- */
 public class FannkuchRedux {
     static final class Block implements Runnable {
         final int32 n;

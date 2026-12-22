@@ -189,10 +189,14 @@ type LangInfo struct {
 	Build *BuildSummary     `json:"build"`
 	Run   string            `json:"run"`
 	Env   Ordered[[]string] `json:"env"`
+	// EnvAlgos gives, for a variable with several values, the algorithms of each value (by table,
+	// a value for a few benchmarks only: BENCH_CPU=1 for threadring in multi).
+	EnvAlgos map[string]map[string][]string `json:"envAlgos,omitempty"`
 }
 
 // infoRow is what langInfo reads of a row: its run environment and its programs.
 type infoRow struct {
+	algo  string
 	env   func(string) (string, bool)
 	progs []infoProgram
 }
@@ -239,6 +243,17 @@ func langInfo(rows []infoRow) map[string]*LangInfo {
 						sort.Strings(vals)
 					}
 					li.Env.Set(k, vals)
+					if r.algo != "" {
+						if li.EnvAlgos == nil {
+							li.EnvAlgos = map[string]map[string][]string{}
+						}
+						if li.EnvAlgos[k] == nil {
+							li.EnvAlgos[k] = map[string][]string{}
+						}
+						if !slices.Contains(li.EnvAlgos[k][v], r.algo) {
+							li.EnvAlgos[k][v] = append(li.EnvAlgos[k][v], r.algo)
+						}
+					}
 				}
 			}
 		}

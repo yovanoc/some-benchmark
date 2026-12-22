@@ -64,7 +64,9 @@ func mainSource(dir string, files []string, contentOf func(string) string) Sourc
 }
 
 // sourcePaths maps the labels bench.sh gives (ALGO/single/LANG is LANG-single, ALGO/opt/LANG is
-// LANG-opt, ALGO/multi/LABEL is LABEL) to their source, from the files of an algorithm (paths
+// LANG-opt, ALGO/multi/LABEL is LABEL, ALGO/eco-single/LANG is LANG-eco-single, ALGO/eco-multi/DIR
+// is DIR-eco, LANG/BIB/ of a cell with several libraries is LANG-BIB-<table>) to their source, from
+// the files of an algorithm (paths
 // relative to the root): the main .tenor file of a Tenor directory, src/main.rs of a Cargo crate,
 // the only source of the other languages. An older commit without single/ and multi/ (a replayed
 // tag) is read by legacySourcePaths. The algorithm is algos/ALGO, or ALGO at the top in a commit
@@ -79,7 +81,12 @@ func sourcePaths(algo string, files []string, contentOf func(string) string) map
 		base = "algos/" + algo
 	}
 	if !slices.ContainsFunc(files, func(f string) bool {
-		return strings.HasPrefix(f, base+"/single/") || strings.HasPrefix(f, base+"/multi/")
+		for _, t := range tableNames {
+			if strings.HasPrefix(f, base+"/"+t+"/") {
+				return true
+			}
+		}
+		return false
 	}) {
 		return legacySourcePaths(algo, files, contentOf)
 	}
@@ -89,7 +96,7 @@ func sourcePaths(algo string, files []string, contentOf func(string) string) map
 	for _, f := range files {
 		parts := strings.Split(f, "/")
 		if strings.HasPrefix(f, base+"/") && len(parts) >= depth+3 &&
-			(parts[depth] == "single" || parts[depth] == "multi" || parts[depth] == "opt") {
+			slices.Contains(tableNames, parts[depth]) {
 			dirs[[2]string{parts[depth], parts[depth+1]}] = true
 		}
 	}
@@ -97,31 +104,64 @@ func sourcePaths(algo string, files []string, contentOf func(string) string) map
 		table, d := td[0], td[1]
 		lang := langOf(d)
 		label := d
-		if table == "single" || table == "opt" {
+		switch table {
+		case "single", "opt", "eco-single":
 			label = lang + "-" + table
+		case "eco-multi":
+			label = d + "-eco"
 		}
-		prog := base + "/" + table + "/" + d
-		switch {
-		case lang == "tenor":
-			out[label] = mainSource(prog, files, contentOf)
-		case lang == "rust":
-			if has[prog+"/src/main.rs"] {
-				out[label] = Source{prog + "/src/main.rs", false}
-			} else {
-				out[label] = Source{prog, true}
+		cell := base + "/" + table + "/" + d
+		progs := [][2]string{{cell, label}}
+		if bibs := librarySubfolders(cell, files); bibs != nil {
+			progs = nil
+			for _, bib := range bibs {
+				progs = append(progs, [2]string{cell + "/" + bib, lang + "-" + bib + strings.TrimPrefix(label, lang)})
 			}
-		case extensions[lang] != "":
-			var srcs []string
-			for _, f := range files {
-				if rest, ok := strings.CutPrefix(f, prog+"/"); ok && !strings.Contains(rest, "/") && strings.HasSuffix(f, extensions[lang]) {
-					srcs = append(srcs, f)
+		}
+		for _, p := range progs {
+			prog, label := p[0], p[1]
+			switch {
+			case lang == "tenor":
+				out[label] = mainSource(prog, files, contentOf)
+			case lang == "rust":
+				if has[prog+"/src/main.rs"] {
+					out[label] = Source{prog + "/src/main.rs", false}
+				} else {
+					out[label] = Source{prog, true}
+				}
+			case extensions[lang] != "":
+				var srcs []string
+				for _, f := range files {
+					if rest, ok := strings.CutPrefix(f, prog+"/"); ok && !strings.Contains(rest, "/") && strings.HasSuffix(f, extensions[lang]) {
+						srcs = append(srcs, f)
+					}
+				}
+				if len(srcs) == 1 {
+					out[label] = Source{srcs[0], false}
+				} else {
+					out[label] = Source{prog, true}
 				}
 			}
-			if len(srcs) == 1 {
-				out[label] = Source{srcs[0], false}
-			} else {
-				out[label] = Source{prog, true}
-			}
+		}
+	}
+	return out
+}
+
+// librarySubfolders lists the subfolders of cell when it holds no file of its own (hidden files
+// aside): the programs LANG/BIB/ of a cell with several libraries (SPEC.md §3). Otherwise nil.
+func librarySubfolders(cell string, files []string) []string {
+	var out []string
+	for _, f := range files {
+		rest, ok := strings.CutPrefix(f, cell+"/")
+		if !ok || strings.HasPrefix(rest, ".") {
+			continue
+		}
+		sub, _, nested := strings.Cut(rest, "/")
+		if !nested {
+			return nil
+		}
+		if !slices.Contains(out, sub) {
+			out = append(out, sub)
 		}
 	}
 	return out

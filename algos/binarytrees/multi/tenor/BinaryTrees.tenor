@@ -1,11 +1,11 @@
+// binarytrees, multi table (SPEC.md, annex A.2): the single's trees and memory management (one
+// reference-counted allocation per node, each tree released once checked). The stretch tree and the
+// long-lived tree are made on the main thread; for each depth d, the it = 2^(maxD - d + minD) trees
+// are shared by T = BENCH_CPU Threads, created then joined for the depth, thread t making
+// it*(t+1)/T - it*t/T of them and summing its checks; the main thread adds the T sums.
+
 import tenor.math.Numbers;
 
-/**
- * binary-trees, multithreaded, the plain algorithm of the multi-thread table (see
- * multi/README.md): the single-thread algorithm, the trees of each depth shared between
- * BENCH_CPU Threads (contiguous blocks) for every depth; the default memory management of the
- * Tenor runtime (reference counting, one heap allocation per node).
- */
 public class BinaryTrees {
     static final class Node {
         Node left;

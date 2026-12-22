@@ -1,0 +1,6 @@
+text: 1048576 bytes, fnv 67773a4f6ca3d959
+  level 1: round trip ok
+  level 3: round trip ok
+binary: 1048576 bytes, fnv 12af575917a338c1
+  level 1: round trip ok
+  level 3: round trip ok

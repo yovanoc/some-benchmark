@@ -1,0 +1,89 @@
+// jsonserialize, écosystème eco-single (SPEC.md, annex A.6): the standard JSON library of the
+// language, tenor.json. 10 times: builds the document of n records (generator from state 42) as a
+// new JSONDocument, members added in alphabetical order, and writes it in compact UTF-8
+// (JSONDocument.toUtf8). Prints the bytes of the 10 texts and the CRC-32 (IEEE) of the last one,
+// computed as in the single (a 256-entry table built here, then one step per byte).
+
+import tenor.json.JSONDocument;
+import tenor.math.Numbers;
+
+public class JsonSerialize {
+    // ---- Building the document ----
+
+    /** state = state × 6364136223846793005 + 1442695040888963407 (mod 2^64), r = state >> 33. */
+    static final class Gen {
+        uint64 state = 42;
+
+        uint64 next() {
+            state = state * 6364136223846793005 + 1442695040888963407;
+            return state >> 33;
+        }
+    }
+
+    static JSONDocument build(uint64 n) {
+        Gen g = new Gen();
+        JSONDocument doc = new JSONDocument(n * 27 + 16, n * 80 + 64);
+        uint64 root = doc.root();
+        doc.addInt64(root, "count", (int64) n);
+        uint64 records = doc.addArray(root, "records");
+        for (uint64 i = 0; i < n; i = i + 1) {
+            record(doc, records, g, i);
+        }
+        return doc;
+    }
+
+    /** Record i, each draw of the generator in writing order (the count of tags before the tags). */
+    static void record(JSONDocument doc, uint64 records, Gen g, uint64 i) {
+        uint64 r = doc.appendObject(records);
+        doc.addBoolean(r, "active", g.next() % 2 == 0);
+        doc.addInt64(r, "big", (int64) (g.next() % 1000000007) * 1000);
+        doc.addInt64(r, "id", (int64) i);
+        doc.addPrefixedUInt64(r, "name", "user-", g.next() % 1000000);
+        uint64 nested = doc.addObject(r, "nested");
+        uint64 depth = doc.addObject(nested, "depth");
+        doc.addInt64(depth, "value", (int64) (i % 1000));
+        if (i % 16 == 0) {
+            doc.addString(r, "note", "line\n\"quoted\"\\end");
+        } else {
+            doc.addPrefixedUInt64(r, "note", "note ", i);
+        }
+        uint64 scores = doc.addArray(r, "scores");
+        for (int32 k = 0; k < 4; k = k + 1) {
+            doc.appendFp64(scores, (fp64) (2 * (g.next() % 200000) + 1) / 4.0);
+        }
+        uint64 count = g.next() % 4;
+        uint64 tags = doc.addArray(r, "tags");
+        for (uint64 k = 0; k < count; k = k + 1) {
+            doc.appendPrefixedUInt64(tags, "t", g.next() % 50);
+        }
+    }
+
+    /** CRC-32 (IEEE): the table of the reflected polynomial 0xEDB88320, then one step per byte. */
+    static uint32 crc32(uint8[] bytes, uint64 length) {
+        uint32[] table = new uint32[256];
+        for (uint32 k = 0; k < 256; k = k + 1) {
+            uint32 c = k;
+            for (int32 j = 0; j < 8; j = j + 1) {
+                c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            }
+            table[k] = c;
+        }
+        uint32 crc = 0xFFFFFFFF;
+        for (uint64 i = 0; i < length; i = i + 1) {
+            crc = table[(crc ^ (uint32) bytes[i]) & 0xFF] ^ (crc >> 8);
+        }
+        return crc ^ 0xFFFFFFFF;
+    }
+
+    public static void main(String[] args) {
+        uint64 n = args.length > 0 ? (uint64) Numbers.parseInt64(args[0]) : 1000;
+        uint64 bytes = 0;
+        uint8[] text = new uint8[0];
+        for (int32 round = 0; round < 10; round = round + 1) {
+            JSONDocument document = build(n);
+            text = document.toUtf8();
+            bytes = bytes + text.length;
+        }
+        System.out.println("bytes=" + bytes + " crc32=" + crc32(text, text.length));
+    }
+}

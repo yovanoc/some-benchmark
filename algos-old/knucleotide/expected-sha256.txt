@@ -1,0 +1,4 @@
+# SHA-256 of the standard output at each benchmark size (make verify, make bench): recorded
+# the first time most programs of a size agree on an output; every program must then print it.
+stdin: fasta 2500000	6db529a39e08a232e12dd59f3bc3c4edd6a4c3c8f5bb3bc6eb3ab7963709a00c
+stdin: fasta 1000000	a4e678fe05f2147f674ac924b21073cc08889843f61d53f6b80c4d3656ec9017

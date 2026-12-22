@@ -1,10 +1,11 @@
+// fasta, single table (SPEC.md, annex A.4), one thread: the ALU sequence repeated in lines of 60,
+// then the two random sequences, one linear congruential generator (unsigned 32-bit, IM = 139968)
+// stepped once per nucleotide in output order, each nucleotide chosen by a linear search in the
+// cumulative probabilities, summed in order. Each line of 60 is written once built, through
+// System.out, the standard buffered writer.
+
 import tenor.math.Numbers;
 
-/**
- * fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
- * linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
- * search in the cumulative probabilities, the lines of 60 written one by one through System.out.
- */
 public class Fasta {
     static final uint32 IM = 139968;
     static final uint32 IA = 3877;

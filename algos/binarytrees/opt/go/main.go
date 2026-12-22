@@ -1,28 +1,34 @@
-// binary-trees, optimized table (see algos/OPT.md): the single-thread algorithm, with the trees
-// of every depth spread over BENCH_CPU goroutines that take chunks from an atomic counter
-// (dynamic chunks). Go has no arena in its default build (GOEXPERIMENT=arenas is not standard):
-// each node stays a heap allocation of the Go runtime (garbage collector, default settings).
+// binarytrees, opt table (SPEC.md §5.4): a copy of the multi program, as §5.4 allows when no family
+// gains 3 %; the trials and their measurements are in JOURNAL.md. T goroutines taking blocks of
+// trees from an atomic counter, deepest first (family 1), took 0.98 × the multi's time on the bench
+// machine; sync.Pool for the nodes (family 7) made it 64 % slower; Go's standard library has no
+// arena, and GOGC is runtime tuning, which §5.4 forbids. The multi's description follows.
+//
+// binarytrees, multi table (SPEC.md, annex A.2): the single's algorithm and trees (one allocation
+// of the Go runtime per node, &Node{}, the node before its children, each tree dropped as soon as
+// it is checked). The stretch tree and the long-lived tree are made on the main goroutine; the
+// 2^(maxD - d + minD) trees of each depth are split into T contiguous static blocks, goroutine t
+// making it*(t+1)/T - it*t/T of them, on T goroutines created then waited for (sync.WaitGroup) at
+// every depth. T = BENCH_CPU, else the number of logical processors.
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"runtime"
 	"strconv"
 	"sync"
-	"sync/atomic"
 )
 
 type Node struct {
 	left, right *Node
 }
 
-func bottomUp(depth int) *Node {
+func makeTree(d int) *Node {
 	n := &Node{}
-	if depth > 0 {
-		n.left = bottomUp(depth - 1)
-		n.right = bottomUp(depth - 1)
+	if d > 0 {
+		n.left = makeTree(d - 1)
+		n.right = makeTree(d - 1)
 	}
 	return n
 }
@@ -34,73 +40,48 @@ func check(n *Node) int64 {
 	return 1 + check(n.left) + check(n.right)
 }
 
-func threads() int {
+func threads() int64 {
 	if t, err := strconv.Atoi(os.Getenv("BENCH_CPU")); err == nil && t > 0 {
-		return t
+		return int64(t)
 	}
-	return runtime.NumCPU()
-}
-
-type chunk struct {
-	k     int
-	count int64
+	return int64(runtime.NumCPU())
 }
 
 func main() {
 	n := 21
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	nt := threads()
-	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
 	minDepth := 4
 	maxDepth := max(minDepth+2, n)
 	stretch := maxDepth + 1
-	fmt.Fprintf(out, "stretch tree of depth %d\t check: %d\n", stretch, check(bottomUp(stretch)))
-	longLived := bottomUp(maxDepth)
-	nd := (maxDepth-minDepth)/2 + 1
-	var chunks []chunk
-	for k := 0; k < nd; k++ {
-		d := minDepth + 2*k
+
+	fmt.Printf("stretch tree of depth %d\t check: %d\n", stretch, check(makeTree(stretch)))
+
+	longLived := makeTree(maxDepth)
+	for d := minDepth; d <= maxDepth; d += 2 {
 		it := int64(1) << (maxDepth - d + minDepth)
-		cs := max(1, it/int64(8*nt))
-		for done := int64(0); done < it; done += cs {
-			chunks = append(chunks, chunk{k, min(cs, it-done)})
-		}
-	}
-	var next atomic.Int64
-	locals := make([][]int64, nt)
-	var wg sync.WaitGroup
-	for w := 0; w < nt; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			local := make([]int64, nd)
-			for {
-				i := next.Add(1) - 1
-				if i >= int64(len(chunks)) {
-					break
-				}
-				ch := chunks[i]
-				d := minDepth + 2*ch.k
+		checks := make([]int64, nt)
+		var wg sync.WaitGroup
+		for t := range nt {
+			wg.Go(func() {
 				var c int64
-				for j := int64(0); j < ch.count; j++ {
-					c += check(bottomUp(d))
+				for range it*(t+1)/nt - it*t/nt {
+					c += check(makeTree(d))
 				}
-				local[ch.k] += c
-			}
-			locals[w] = local
-		}()
-	}
-	wg.Wait()
-	for k := 0; k < nd; k++ {
-		d := minDepth + 2*k
-		var c int64
-		for _, l := range locals {
-			c += l[k]
+				checks[t] = c
+			})
 		}
-		fmt.Fprintf(out, "%d\t trees of depth %d\t check: %d\n", int64(1)<<(maxDepth-d+minDepth), d, c)
+		wg.Wait()
+		var c int64
+		for _, ct := range checks {
+			c += ct
+		}
+		fmt.Printf("%d\t trees of depth %d\t check: %d\n", it, d, c)
 	}
-	fmt.Fprintf(out, "long lived tree of depth %d\t check: %d\n", maxDepth, check(longLived))
+	fmt.Printf("long lived tree of depth %d\t check: %d\n", maxDepth, check(longLived))
 }

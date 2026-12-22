@@ -1,0 +1,126 @@
+import tenor.io.IOException;
+import tenor.math.Numbers;
+
+/**
+ * reverse-complement, multithreaded, the plain algorithm of the multi-thread table (see
+ * multi/README.md): the single-thread algorithm, whose complement of each sequence is split into
+ * BENCH_CPU contiguous runs of output lines, one thread per run, created then joined for every
+ * sequence; reading, gathering and writing stay on the main thread.
+ */
+public class ReverseComplement {
+    static final uint64 LINE = 60;
+
+    static void fill(uint8[] comp, uint8[] seq, uint64 len, uint8[] out, uint64 first, uint64 last) {
+        for (uint64 l = first; l < last; l = l + 1) {
+            uint64 end = (l + 1) * LINE < len ? (l + 1) * LINE : len;
+            for (uint64 i = l * LINE; i < end; i = i + 1) {
+                out[i + l] = comp[seq[len - 1 - i]];
+            }
+            out[end + l] = (uint8) 10;
+        }
+    }
+
+    static final class Fill implements Runnable {
+        final uint8[] comp;
+        final uint8[] seq;
+        final uint64 len;
+        final uint8[] out;
+        final uint64 first;
+        final uint64 last;
+
+        Fill(uint8[] comp, uint8[] seq, uint64 len, uint8[] out, uint64 first, uint64 last) {
+            this.comp = comp;
+            this.seq = seq;
+            this.len = len;
+            this.out = out;
+            this.first = first;
+            this.last = last;
+        }
+
+        public void run() {
+            fill(comp, seq, len, out, first, last);
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static uint64 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (uint64) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (uint64) Runtime.getRuntime().availableProcessors();
+    }
+
+    static void flush(uint8[] comp, uint8[] seq, uint64 len) throws InterruptedException {
+        uint64 lines = (len + LINE - 1) / LINE;
+        uint8[] out = new uint8[len + lines];
+        uint64 nt = threads();
+        Thread[] running = new Thread[nt];
+        for (uint64 t = 0; t < nt; t = t + 1) {
+            running[t] = new Thread(new Fill(comp, seq, len, out, lines * t / nt, lines * (t + 1) / nt));
+            running[t].start();
+        }
+        for (uint64 t = 0; t < nt; t = t + 1) {
+            running[t].join();
+        }
+        System.out.write(out, 0, len + lines);
+    }
+
+    public static void main(String[] args) throws IOException, InterruptedException {
+        uint8[] comp = new uint8[256];
+        for (uint64 i = 0; i < 256; i = i + 1) {
+            comp[i] = (uint8) i;
+        }
+        uint8[] from = "ACBDGHKMNSRUTWVYacbdghkmnsrutwvy".toUtf8();
+        uint8[] to = "TGVHCDMKNSYAAWBRTGVHCDMKNSYAAWBR".toUtf8();
+        for (uint64 i = 0; i < from.length; i = i + 1) {
+            comp[from[i]] = to[i];
+        }
+        uint8[] input = new uint8[65536];
+        uint64 size = 0;
+        while (true) {
+            if (size == input.length) {
+                uint8[] bigger = new uint8[input.length * 2];
+                System.arraycopy(input, 0, bigger, 0, size);
+                input = bigger;
+            }
+            (uint64 n, boolean end) = System.in.read(input, size, input.length - size);
+            if (end) {
+                break;
+            }
+            size = size + n;
+        }
+        uint8[] seq = new uint8[size];
+        uint64 len = 0;
+        boolean started = false;
+        uint64 pos = 0;
+        while (pos < size) {
+            uint64 end = pos;
+            while (end < size and input[end] != 10) {
+                end = end + 1;
+            }
+            if (input[pos] == 62) {
+                if (started) {
+                    flush(comp, seq, len);
+                }
+                started = true;
+                len = 0;
+                System.out.write(input, pos, (end + 1 < size ? end + 1 : size) - pos);
+            } else {
+                System.arraycopy(input, pos, seq, len, end - pos);
+                len = len + end - pos;
+            }
+            pos = end + 1;
+        }
+        if (started) {
+            flush(comp, seq, len);
+        }
+        System.out.flush();
+    }
+}

@@ -1,11 +1,11 @@
+// binarytrees, single table (SPEC.md, annex A.2), one thread: trees of Node objects holding their two
+// children and nothing else, one allocation per node with the default memory management of the
+// Tenor runtime (new, reference counting), the node before its children, left then right; each tree
+// is checked (1 + check(left) + check(right)) and released as soon as its last reference ends. The
+// stretch tree, the long-lived tree, then 2^(maxD - d + minD) trees of each depth d.
+
 import tenor.math.Numbers;
 
-/**
- * Benchmarks Game binary-trees, single-threaded, the plain algorithm shared by every program of
- * the single-thread table (see single/README.md): the default memory management of the Tenor runtime
- * (reference counting, one heap allocation per node), each tree released as soon as it is checked;
- * no region and no node store.
- */
 public class BinaryTrees {
     static final class Node {
         Node left;

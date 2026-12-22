@@ -1,9 +1,12 @@
-# spectral-norm, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-# A(i, j) computed and divided for each element, one scalar sum per row.
+# spectral-norm, single table (SPEC.md, annex A.13), one thread: 10 rounds of v = AᵗA·u, u = AᵗA·v,
+# with A(i, j) = 1 / ((i+j)(i+j+1)/2 + i + 1), the denominator computed in integers then divided
+# for each element (no cached matrix, no approximate reciprocal), and one scalar sum per row in the
+# order j = 0 … n-1; then sqrt(u·v / v·v), each dot product a single sum in index order, printed
+# with 9 decimals.
 
 import std/[math, os, strutils]
 
-proc a(i, j: int): float64 {.inline.} =
+proc a(i, j: int): float64 =
   1.0 / float64((i + j) * (i + j + 1) div 2 + i + 1)
 
 proc av(v: seq[float64], output: var seq[float64]) =
@@ -39,4 +42,4 @@ var vv = 0.0
 for i in 0 ..< n:
   vbv += u[i] * v[i]
   vv += v[i] * v[i]
-stdout.write(formatFloat(sqrt(vbv / vv), ffDecimal, 9) & "\n")
+echo formatFloat(sqrt(vbv / vv), ffDecimal, 9) # snprintf("%#.*f"): exact rounding, SPEC.md §4.7

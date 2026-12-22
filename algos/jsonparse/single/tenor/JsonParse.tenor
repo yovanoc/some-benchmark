@@ -1,63 +1,592 @@
-import tenor.json.JSONDocument;
+// jsonparse, table single (SPEC.md, annex A.5), Tenor, no library. The program writes the document
+// of n records itself as compact JSON (members in alphabetical order, every string through an
+// escaping function, numbers in the standard library's shortest form) and encodes it once in
+// UTF-8, then 10 times: parses the bytes with a hand-written recursive-descent parser (one method
+// per kind of value) into a tree of nodes allocated one by one (one object per node, a base class
+// with a kind field; objects: ArrayList of (key, node) pairs in text order, arrays: ArrayList of
+// nodes, strings decoded into their own buffer), walks the tree recursively and leaves it to the
+// garbage collector. Prints the length of the text and the counters summed over the 10 walks.
+
 import tenor.math.Numbers;
+import tenor.util.ArrayList;
 
-/**
- * jsonparse, single-threaded, the plain algorithm of the single-thread table (see
- * single/README.md): the standard JSON library of the language (tenor.json). Builds the document
- * of n records (JsonDocument), writes it once in compact form, then parses the UTF-8 text 10 times
- * into a tree and walks each tree recursively (counts, string bytes, integer sum, sum of 4 × each
- * fraction). Prints the size of the text and the totals of the last walk.
- */
-public final class JsonParse {
-    private uint64 objects;
-    private uint64 arrays;
-    private uint64 strings;
-    private uint64 stringBytes;
-    private uint64 trues;
-    private int64 integers;
-    private int64 quarters;
+public class JsonParse {
+    // ---- Writing the document ----
 
-    private void visit(JSONDocument doc, uint64 node) {
-        uint8 kind = doc.nodeKind(node);
-        if (kind == JSONDocument.KIND_OBJECT) {
-            objects = objects + 1;
-            uint64 key = doc.firstChild(node);
-            while (key != 0) {
-                stringBytes = stringBytes + doc.stringByteLength(key);
-                uint64 value = doc.nextSibling(key);
-                visit(doc, value);
-                key = doc.nextSibling(value);
+    /** state = state × 6364136223846793005 + 1442695040888963407 (mod 2^64), r = state >> 33. */
+    static final class Gen {
+        uint64 state = 42;
+
+        uint64 next() {
+            state = state * 6364136223846793005 + 1442695040888963407;
+            return state >> 33;
+        }
+    }
+
+    /** A JSON string: the escapes \" \\ \n \r \t, and a six-character escape for the other control characters. */
+    static void putStr(StringBuilder b, String s) {
+        String hex = "0123456789abcdef";
+        b.append('"');
+        for (uint64 k = 0; k < s.length(); k = k + 1) {
+            char c = s.charAt(k);
+            if (c == '"') {
+                b.append("\\\"");
+            } else if (c == '\\') {
+                b.append("\\\\");
+            } else if (c == '\n') {
+                b.append("\\n");
+            } else if (c == '\r') {
+                b.append("\\r");
+            } else if (c == '\t') {
+                b.append("\\t");
+            } else if (c < ' ') {
+                b.append("\\u00").append(hex.charAt((uint64) c >> 4)).append(hex.charAt((uint64) c & 15));
+            } else {
+                b.append(c);
             }
-        } else if (kind == JSONDocument.KIND_ARRAY) {
-            arrays = arrays + 1;
-            uint64 element = doc.firstChild(node);
-            while (element != 0) {
-                visit(doc, element);
-                element = doc.nextSibling(element);
+        }
+        b.append('"');
+    }
+
+    /** The byte before a member ('{' or ','), its name and the colon. */
+    static void key(StringBuilder b, char before, String name) {
+        b.append(before);
+        putStr(b, name);
+        b.append(':');
+    }
+
+    /** Record i, each draw of the generator in writing order (the count of tags before the tags). */
+    static void record(StringBuilder b, Gen g, uint64 i) {
+        key(b, '{', "active");
+        b.append(g.next() % 2 == 0 ? "true" : "false");
+        key(b, ',', "big");
+        b.append(g.next() % 1000000007 * 1000);
+        key(b, ',', "id");
+        b.append(i);
+        key(b, ',', "name");
+        putStr(b, "user-" + g.next() % 1000000);
+        key(b, ',', "nested");
+        key(b, '{', "depth");
+        key(b, '{', "value");
+        b.append(i % 1000);
+        b.append("}}");
+        key(b, ',', "note");
+        putStr(b, i % 16 == 0 ? "line\n\"quoted\"\\end" : "note " + i);
+        key(b, ',', "scores");
+        b.append('[');
+        for (int32 k = 0; k < 4; k = k + 1) {
+            if (k > 0) {
+                b.append(',');
             }
-        } else if (kind == JSONDocument.KIND_STRING) {
-            strings = strings + 1;
-            stringBytes = stringBytes + doc.stringByteLength(node);
-        } else if (kind == JSONDocument.KIND_INT64) {
-            integers = integers + doc.int64Value(node);
-        } else if (kind == JSONDocument.KIND_FP64) {
-            quarters = quarters + (int64) (doc.fp64Value(node) * 4.0);
-        } else if (kind == JSONDocument.KIND_TRUE) {
-            trues = trues + 1;
+            // The text of an fp64 is the shortest that reads back the same value, without
+            // exponent from 10^-3 to 10^7.
+            b.append("" + (fp64) (2 * (g.next() % 200000) + 1) / 4.0);
+        }
+        b.append(']');
+        key(b, ',', "tags");
+        b.append('[');
+        uint64 count = g.next() % 4;
+        for (uint64 k = 0; k < count; k = k + 1) {
+            if (k > 0) {
+                b.append(',');
+            }
+            putStr(b, "t" + g.next() % 50);
+        }
+        b.append("]}");
+    }
+
+    static uint8[] document(uint64 n) {
+        Gen g = new Gen();
+        StringBuilder b = new StringBuilder();
+        key(b, '{', "count");
+        b.append(n);
+        key(b, ',', "records");
+        b.append('[');
+        for (uint64 i = 0; i < n; i = i + 1) {
+            if (i > 0) {
+                b.append(',');
+            }
+            record(b, g, i);
+        }
+        b.append("]}");
+        return b.toString().toUtf8();
+    }
+
+    // ---- The tree and its parser ----
+
+    static final int32 OBJECT = 0;
+    static final int32 ARRAY = 1;
+    static final int32 STRING = 2;
+    static final int32 INTEGER = 3;
+    static final int32 REAL = 4;
+    static final int32 TRUE = 5;
+    static final int32 FALSE = 6;
+    static final int32 NULL = 7;
+
+    // The literals, as the bytes they are compared to (Rust compares to b"true").
+    static final uint8[] TRUE_BYTES = "true".toUtf8();
+    static final uint8[] FALSE_BYTES = "false".toUtf8();
+    static final uint8[] NULL_BYTES = "null".toUtf8();
+
+    /** A node, allocated one by one: its kind, and the fields of its subclass (none for true, false, null). */
+    static class Node {
+        final int32 kind;
+
+        Node(int32 kind) {
+            this.kind = kind;
+        }
+    }
+
+    /**
+     * A member: its key decoded into a buffer of the raw length, of which keyLength bytes are used.
+     * A struct, held in the list itself, as Rust's tuple in its Vec (SPEC.md, annex A.5).
+     */
+    static struct Member {
+        final uint8[] key;
+        final uint64 keyLength;
+        final Node value;
+
+        Member(uint8[] key, uint64 keyLength, Node value) {
+            this.key = key;
+            this.keyLength = keyLength;
+            this.value = value;
+        }
+    }
+
+    static final class ObjectNode extends Node {
+        final ArrayList<Member> members; // in text order, no hash table
+
+        ObjectNode(ArrayList<Member> members) {
+            super(OBJECT);
+            this.members = members;
+        }
+    }
+
+    static final class ArrayNode extends Node {
+        final ArrayList<Node> items;
+
+        ArrayNode(ArrayList<Node> items) {
+            super(ARRAY);
+            this.items = items;
+        }
+    }
+
+    static final class StringNode extends Node {
+        final uint8[] bytes; // decoded UTF-8: the first length bytes of a buffer of the raw length
+        final uint64 length;
+
+        StringNode(uint8[] bytes, uint64 length) {
+            super(STRING);
+            this.bytes = bytes;
+            this.length = length;
+        }
+    }
+
+    static final class IntegerNode extends Node {
+        final int64 value;
+
+        IntegerNode(int64 value) {
+            super(INTEGER);
+            this.value = value;
+        }
+    }
+
+    static final class RealNode extends Node {
+        final fp64 value;
+
+        RealNode(fp64 value) {
+            super(REAL);
+            this.value = value;
+        }
+    }
+
+    static final class Parser {
+        final uint8[] s;
+        uint64 i;
+        uint64 length; // the decoded length of the last string()
+
+        Parser(uint8[] s) {
+            this.s = s;
+        }
+
+        /** Thrown, it stops the program: its message on standard error, a non-zero exit status. */
+        IllegalStateException error() {
+            return new IllegalStateException("invalid JSON at byte " + i);
+        }
+
+        /** The current byte, 0 past the end. */
+        int32 peek() {
+            return i < s.length ? (int32) s[i] : 0;
+        }
+
+        void ws() {
+            int32 c = peek();
+            while (c == 32 or c == 9 or c == 10 or c == 13) {
+                i = i + 1;
+                c = peek();
+            }
+        }
+
+        void expect(int32 c) {
+            if (peek() != c) {
+                throw error();
+            }
+            i = i + 1;
+        }
+
+        // Bytes are compared to their ASCII codes: a char literal compares only to a char.
+        Node value() {
+            ws();
+            int32 c = peek();
+            if (c == 123) {
+                return object();
+            }
+            if (c == 91) {
+                return array();
+            }
+            if (c == 34) {
+                uint8[] bytes = string();
+                return new StringNode(bytes, length);
+            }
+            if (c == 116) {
+                return literal(TRUE_BYTES, TRUE);
+            }
+            if (c == 102) {
+                return literal(FALSE_BYTES, FALSE);
+            }
+            if (c == 110) {
+                return literal(NULL_BYTES, NULL);
+            }
+            if (c == 45 or (c >= 48 and c <= 57)) {
+                return number();
+            }
+            throw error();
+        }
+
+        Node object() {
+            expect(123);
+            ArrayList<Member> members = new ArrayList<Member>();
+            ws();
+            if (peek() == 125) {
+                i = i + 1;
+                return new ObjectNode(members);
+            }
+            while (true) {
+                ws();
+                uint8[] key = string();
+                uint64 keyLength = length;
+                ws();
+                expect(58);
+                members.add(new Member(key, keyLength, value()));
+                ws();
+                int32 c = peek();
+                if (c == 44) {
+                    i = i + 1;
+                } else if (c == 125) {
+                    i = i + 1;
+                    return new ObjectNode(members);
+                } else {
+                    throw error();
+                }
+            }
+        }
+
+        Node array() {
+            expect(91);
+            ArrayList<Node> items = new ArrayList<Node>();
+            ws();
+            if (peek() == 93) {
+                i = i + 1;
+                return new ArrayNode(items);
+            }
+            while (true) {
+                items.add(value());
+                ws();
+                int32 c = peek();
+                if (c == 44) {
+                    i = i + 1;
+                } else if (c == 93) {
+                    i = i + 1;
+                    return new ArrayNode(items);
+                } else {
+                    throw error();
+                }
+            }
+        }
+
+        /**
+         * The string at the current quote, decoded into a new buffer of its raw length (the decoded
+         * text is never longer), its decoded length left in length; ends after the closing quote.
+         */
+        uint8[] string() {
+            expect(34);
+            uint64 end = i;
+            while (true) {
+                if (end >= s.length) {
+                    i = end;
+                    throw error(); // the end of the text
+                }
+                uint8 c = s[end];
+                if (c == 34) {
+                    break;
+                }
+                if (c == 92) {
+                    end = end + 2;
+                } else if (c >= 0x20) {
+                    end = end + 1;
+                } else {
+                    i = end;
+                    throw error(); // a control character
+                }
+            }
+            uint8[] out = new uint8[end - i];
+            uint64 o = 0;
+            while (i < end) {
+                uint8 c = s[i];
+                i = i + 1;
+                if (c != 92) {
+                    out[o] = c;
+                    o = o + 1;
+                    continue;
+                }
+                uint8 e = s[i];
+                i = i + 1;
+                if (e == 34 or e == 92 or e == 47) {
+                    out[o] = e;
+                } else if (e == 98) {
+                    out[o] = 8;
+                } else if (e == 102) {
+                    out[o] = 12;
+                } else if (e == 110) {
+                    out[o] = 10;
+                } else if (e == 114) {
+                    out[o] = 13;
+                } else if (e == 116) {
+                    out[o] = 9;
+                } else if (e == 117) {
+                    o = unicode(out, o) - 1;
+                } else {
+                    i = i - 1;
+                    throw error();
+                }
+                o = o + 1;
+            }
+            i = i + 1;
+            length = o;
+            return out;
+        }
+
+        /**
+         * The four hexadecimal digits of a u escape, a surrogate pair joined, written in UTF-8 at
+         * out[o]; returns the new end of out.
+         */
+        uint64 unicode(uint8[] out, uint64 o) {
+            uint32 c = hex4();
+            if (c >= 0xD800 and c < 0xDC00 and i + 1 < s.length and s[i] == 92 and s[i + 1] == 117) {
+                uint64 at = i;
+                i = i + 2;
+                uint32 low = hex4();
+                if (low >= 0xDC00 and low < 0xE000) {
+                    c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+                } else {
+                    i = at; // not a pair: that escape is read on its own
+                }
+            }
+            if (c >= 0xD800 and c < 0xE000) {
+                throw error(); // a lone surrogate
+            }
+            if (c < 0x80) {
+                out[o] = (uint8) c;
+                return o + 1;
+            }
+            if (c < 0x800) {
+                out[o] = (uint8) (0xC0 | (c >> 6));
+                out[o + 1] = (uint8) (0x80 | (c & 0x3F));
+                return o + 2;
+            }
+            if (c < 0x10000) {
+                out[o] = (uint8) (0xE0 | (c >> 12));
+                out[o + 1] = (uint8) (0x80 | ((c >> 6) & 0x3F));
+                out[o + 2] = (uint8) (0x80 | (c & 0x3F));
+                return o + 3;
+            }
+            out[o] = (uint8) (0xF0 | (c >> 18));
+            out[o + 1] = (uint8) (0x80 | ((c >> 12) & 0x3F));
+            out[o + 2] = (uint8) (0x80 | ((c >> 6) & 0x3F));
+            out[o + 3] = (uint8) (0x80 | (c & 0x3F));
+            return o + 4;
+        }
+
+        uint32 hex4() {
+            uint32 v = 0;
+            for (int32 k = 0; k < 4; k = k + 1) {
+                int32 c = peek();
+                uint32 d = 0;
+                if (c >= 48 and c <= 57) {
+                    d = (uint32) (c - 48);
+                } else if (c >= 97 and c <= 102) {
+                    d = (uint32) (c - 97 + 10);
+                } else if (c >= 65 and c <= 70) {
+                    d = (uint32) (c - 65 + 10);
+                } else {
+                    throw error();
+                }
+                v = v << 4 | d;
+                i = i + 1;
+            }
+            return v;
+        }
+
+        /**
+         * -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? : without '.', 'e' or 'E', an int64
+         * accumulated digit by digit; else an fp64, converted by the standard library.
+         */
+        Node number() {
+            uint64 start = i;
+            boolean negative = peek() == 45;
+            if (negative) {
+                i = i + 1;
+            }
+            int64 min = -9223372036854775807 - 1;
+            int64 v = 0; // built negative, so that the smallest int64 fits
+            boolean overflow = false;
+            int32 c = peek();
+            if (c == 48) {
+                i = i + 1;
+            } else if (c >= 49 and c <= 57) {
+                while (c >= 48 and c <= 57) {
+                    int64 d = (int64) (c - 48);
+                    if (v < min / 10 or v * 10 < min + d) {
+                        overflow = true; // an error only if the number is an integer
+                    } else {
+                        v = v * 10 - d;
+                    }
+                    i = i + 1;
+                    c = peek();
+                }
+            } else {
+                throw error();
+            }
+            boolean real = false;
+            if (peek() == 46) {
+                real = true;
+                i = i + 1;
+                digits();
+            }
+            c = peek();
+            if (c == 101 or c == 69) {
+                real = true;
+                i = i + 1;
+                c = peek();
+                if (c == 43 or c == 45) {
+                    i = i + 1;
+                }
+                digits();
+            }
+            if (real) {
+                String text;
+                try {
+                    text = String.fromUtf8(s, start, i - start); // as Rust's from_utf8 on the slice
+                } catch (tenor.io.charset.CharacterCodingException e) {
+                    throw error();
+                }
+                return new RealNode(Numbers.parseFp64(text));
+            }
+            if (overflow or ((not negative) and v == min)) {
+                throw error(); // beyond int64
+            }
+            return new IntegerNode(negative ? v : -v);
+        }
+
+        /** One digit or more. */
+        void digits() {
+            int32 c = peek();
+            if (c < 48 or c > 57) {
+                throw error();
+            }
+            while (c >= 48 and c <= 57) {
+                i = i + 1;
+                c = peek();
+            }
+        }
+
+        Node literal(uint8[] w, int32 kind) {
+            if (i + w.length > s.length) {
+                throw error();
+            }
+            for (uint64 k = 0; k < w.length; k = k + 1) {
+                if (s[i + k] != w[k]) {
+                    throw error();
+                }
+            }
+            i = i + w.length;
+            return new Node(kind);
+        }
+    }
+
+    static Node parse(uint8[] text) {
+        Parser p = new Parser(text);
+        Node root = p.value();
+        p.ws();
+        if (p.i != text.length) {
+            throw p.error();
+        }
+        return root;
+    }
+
+    // ---- The walk ----
+
+    static final class Counters {
+        int64 objects;
+        int64 arrays;
+        int64 strings;
+        int64 stringBytes;
+        int64 trues;
+        int64 integers;
+        int64 quarters;
+
+        void visit(Node n) {
+            int32 kind = n.kind;
+            if (kind == OBJECT) {
+                objects = objects + 1;
+                ArrayList<Member> members = ((ObjectNode) n).members;
+                for (uint64 k = 0; k < members.size(); k = k + 1) {
+                    Member m = members.get(k);
+                    stringBytes = stringBytes + (int64) m.keyLength;
+                    visit(m.value);
+                }
+            } else if (kind == ARRAY) {
+                arrays = arrays + 1;
+                ArrayList<Node> items = ((ArrayNode) n).items;
+                for (uint64 k = 0; k < items.size(); k = k + 1) {
+                    visit(items.get(k));
+                }
+            } else if (kind == STRING) {
+                strings = strings + 1;
+                stringBytes = stringBytes + (int64) ((StringNode) n).length;
+            } else if (kind == INTEGER) {
+                integers = integers + ((IntegerNode) n).value;
+            } else if (kind == REAL) {
+                quarters = quarters + (int64) (((RealNode) n).value * 4.0); // the cast truncates toward zero
+            } else if (kind == TRUE) {
+                trues = trues + 1;
+            }
+        }
+
+        String line(uint64 bytes) {
+            return "bytes=" + bytes + " objects=" + objects + " arrays=" + arrays + " strings=" + strings
+                + " stringBytes=" + stringBytes + " trues=" + trues + " integers=" + integers + " quarters=" + quarters;
         }
     }
 
     public static void main(String[] args) {
-        uint64 n = args.length > 0 ? Numbers.parseUint64(args[0]) : 1000;
-        uint8[] text = JsonDocument.build(n).toUtf8();
-        JsonParse last = new JsonParse();
+        uint64 n = args.length > 0 ? (uint64) Numbers.parseInt64(args[0]) : 1000;
+        uint8[] text = document(n);
+        Counters c = new Counters();
         for (int32 round = 0; round < 10; round = round + 1) {
-            JSONDocument doc = JSONDocument.parse(text);
-            JsonParse walk = new JsonParse();
-            walk.visit(doc, doc.root());
-            last = walk;
+            Node tree = parse(text);
+            c.visit(tree);
         }
-        System.out.println("bytes=" + text.length + " objects=" + last.objects + " arrays=" + last.arrays + " strings=" + last.strings
-            + " stringBytes=" + last.stringBytes + " trues=" + last.trues + " integers=" + last.integers + " quarters=" + last.quarters);
+        System.out.println(c.line(10 * text.length)); // the bytes of the 10 analyses
     }
 }

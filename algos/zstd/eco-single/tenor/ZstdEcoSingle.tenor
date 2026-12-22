@@ -1,0 +1,238 @@
+// zstd, écosystème eco-single (SPEC.md, annex A.16), one thread, with the Zstandard codec of the
+// standard library, tenor.util.zstd, at the default parameters of each level (its frames declare
+// the checksum and the content size by default). Two corpora of m MiB from one generator, text then
+// binary; for each, its size and FNV-1a 64 are printed, then for level 1 then level 3: one
+// compressor (ZstdCompressor), the corpus compressed once then r times (timed), each into its own
+// frame, kept; one decompressor (ZstdDecompressor), reused for both levels, decompresses the first
+// frame then each of the r frames (timed) into a preallocated array, each output compared to the
+// corpus out of the timing, and each frame descriptor checked (RFC 8878: checksum, content size).
+// The library is part of the Tenor standard library and has no version call: its version is the
+// toolchain's, archived with the results. Throughputs of the fastest run go to standard error.
+
+import tenor.math.Numbers;
+import tenor.util.zstd.Zstd;
+import tenor.util.zstd.ZstdCompressor;
+import tenor.util.zstd.ZstdDecompressor;
+
+public class ZstdEcoSingle {
+    static uint64 state = 0x9E3779B97F4A7C15;
+
+    /** Next 31 random bits (64-bit LCG of Knuth's MMIX, high bits). */
+    static uint64 next() {
+        state = state * 6364136223846793005 + 1442695040888963407;
+        return state >> 33;
+    }
+
+    static final String[] WORDS = ["the", "of", "and", "to", "in", "a", "is", "that", "for", "it", "as", "was", "with", "be", "by",
+            "on", "not", "he", "this", "are", "or", "his", "from", "at", "which", "but", "have", "an", "had", "they", "you", "were",
+            "their", "one", "all", "we", "can", "her", "has", "there", "been", "if", "more", "when", "will", "would", "who", "so", "no",
+            "compression", "stream", "window", "literal", "sequence", "offset", "entropy", "table", "state", "decoder", "encoder",
+            "frame", "block", "Huffman", "checksum"];
+
+    /** Text-like corpus: sentences of 4 to 19 skewed words, some numbers, lines of at most 72 columns. */
+    static uint8[] text(uint64 size) {
+        uint8[] out = new uint8[size];
+        uint8[][] words = new uint8[WORDS.length][];
+        for (uint64 i = 0; i < WORDS.length; i = i + 1) {
+            words[i] = WORDS[i].toUtf8();
+        }
+        uint64 p = 0;
+        uint64 column = 0;
+        uint64 left = 0;
+        boolean capital = true;
+        uint8[] digits = new uint8[12];
+        while (p < size) {
+            if (left == 0) {
+                left = 4 + next() % 16;
+                capital = true;
+            }
+            uint64 r = next();
+            uint8[] w = words[((r & 63) * ((r >> 6) & 63)) >> 6];
+            uint64 n = w.length;
+            if ((r >> 12) % 16 == 0) {
+                // A number instead of a word.
+                uint64 v = (r >> 16) % 100000;
+                n = 0;
+                while (true) {
+                    digits[n] = (uint8) (48 + v % 10);
+                    n = n + 1;
+                    v = v / 10;
+                    if (v == 0) {
+                        break;
+                    }
+                }
+                for (uint64 i = 0; i < n / 2; i = i + 1) {
+                    uint8 t = digits[i];
+                    digits[i] = digits[n - 1 - i];
+                    digits[n - 1 - i] = t;
+                }
+                w = digits;
+            }
+            for (uint64 i = 0; i < n and p < size; i = i + 1) {
+                uint8 c = w[i];
+                if (i == 0 and capital and c >= 97) {
+                    c = c - 32;
+                }
+                out[p] = c;
+                p = p + 1;
+            }
+            capital = false;
+            column = column + n;
+            left = left - 1;
+            if (left == 0 and p < size) {
+                out[p] = 46;
+                p = p + 1;
+                column = column + 1;
+            }
+            if (p < size) {
+                if (column >= 72) {
+                    out[p] = 10;
+                    column = 0;
+                } else {
+                    out[p] = 32;
+                    column = column + 1;
+                }
+                p = p + 1;
+            }
+        }
+        return out;
+    }
+
+    static final String[] TAGS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda",
+            "mu", "nu", "xi", "omicron", "pi"];
+
+    static void put(uint8[] b, uint64 p, uint64 v, uint64 n) {
+        for (uint64 i = 0; i < n; i = i + 1) {
+            b[p + i] = (uint8) (v >> (8 * i));
+        }
+    }
+
+    /** Binary-like corpus: 32-byte little-endian records (size rounded down to whole records, then zero bytes). */
+    static uint8[] binary(uint64 size) {
+        uint8[] out = new uint8[size];
+        uint8[][] tags = new uint8[TAGS.length][];
+        for (uint64 i = 0; i < TAGS.length; i = i + 1) {
+            tags[i] = TAGS[i].toUtf8();
+        }
+        uint64 time = 1700000000;
+        uint64 value = (uint64) 1 << 31;
+        uint64 records = size / 32;
+        for (uint64 i = 0; i < records; i = i + 1) {
+            uint64 p = i * 32;
+            uint64 r = next();
+            time = time + r % 1000;
+            value = value + (r >> 10) % 201 - 100;
+            put(out, p, i, 4);
+            put(out, p + 4, time, 4);
+            put(out, p + 8, value, 4);
+            put(out, p + 12, ((r >> 18) % 8) * 257, 2);
+            put(out, p + 14, (uint64) 1 << ((r >> 21) % 4), 2);
+            uint8[] tag = tags[(r >> 23) % 16];
+            for (uint64 k = 0; k < tag.length and k < 8; k = k + 1) {
+                out[p + 16 + k] = tag[k];
+            }
+            if ((r >> 27) % 2 == 0) {
+                put(out, p + 24, next(), 4);
+                put(out, p + 28, next(), 4);
+            }
+        }
+        return out;
+    }
+
+    /** FNV-1a 64 of the corpus. */
+    static uint64 fnv(uint8[] b) {
+        uint64 h = 0xCBF29CE484222325;
+        for (uint64 i = 0; i < b.length; i = i + 1) {
+            h = (h ^ (uint64) b[i]) * 0x100000001B3;
+        }
+        return h;
+    }
+
+    /** The 16 lowercase hexadecimal digits of v. */
+    static String hex(uint64 v) {
+        String digits = "0123456789abcdef";
+        StringBuilder s = new StringBuilder();
+        for (uint64 i = 0; i < 16; i = i + 1) {
+            s.append(digits.charAt((v >> (60 - 4 * i)) & 15));
+        }
+        return s.toString();
+    }
+
+    /** value / 10^decimals with that many decimals (standard error only). */
+    static String fixed(uint64 value, uint64 decimals) {
+        uint64 scale = 1;
+        for (uint64 i = 0; i < decimals; i = i + 1) {
+            scale = scale * 10;
+        }
+        String frac = "" + value % scale;
+        while (frac.length() < decimals) {
+            frac = "0" + frac;
+        }
+        return "" + value / scale + "." + frac;
+    }
+
+    /** Throughput in MB/s (10^6 bytes) with one decimal, for bytes in nanos. */
+    static String mbps(uint64 bytes, uint64 nanos) {
+        return fixed(bytes * 10000 / (nanos < 1 ? 1 : nanos), 1);
+    }
+
+    /**
+     * The frame descriptor (5th byte, RFC 8878) declares the checksum (bit 2) and the content size
+     * (Frame_Content_Size_flag, bits 7-6, or Single_Segment_flag, bit 5).
+     */
+    static boolean declaresChecksumAndSize(uint8[] frame) {
+        uint8 d = frame[4];
+        return (d & 0x04) != 0 and ((d >> 6) != 0 or (d & 0x20) != 0);
+    }
+
+    static void run(String name, uint8[] data, uint64 runs) {
+        uint64 size = data.length;
+        System.out.println(name + ": " + size + " bytes, fnv " + hex(fnv(data)));
+        ZstdDecompressor d = new ZstdDecompressor();
+        uint8[] back = new uint8[size];
+        uint64 bound = Zstd.maxCompressedSize(size);
+        for (int32 level = 1; level <= 3; level = level + 2) {
+            ZstdCompressor c = new ZstdCompressor(level);
+            uint8[][] frames = new uint8[runs + 1][];
+            uint64[] lengths = new uint64[runs + 1];
+            uint64 bestC = 0xFFFFFFFFFFFFFFFF;
+            uint64 bestD = 0xFFFFFFFFFFFFFFFF;
+            for (uint64 k = 0; k <= runs; k = k + 1) {
+                frames[k] = new uint8[bound];
+                uint64 t0 = (uint64) System.nanoTime();
+                lengths[k] = c.compress(data, 0, size, frames[k], 0);
+                uint64 t = (uint64) System.nanoTime() - t0;
+                if (k > 0 and t < bestC) {
+                    bestC = t;
+                }
+            }
+            boolean ok = true;
+            for (uint64 k = 0; k <= runs; k = k + 1) {
+                uint64 t0 = (uint64) System.nanoTime();
+                uint64 n = d.decompress(frames[k], 0, lengths[k], back, 0);
+                uint64 t = (uint64) System.nanoTime() - t0;
+                if (k > 0 and t < bestD) {
+                    bestD = t;
+                }
+                boolean same = n == size and declaresChecksumAndSize(frames[k]);
+                for (uint64 i = 0; same and i < size; i = i + 1) {
+                    same = back[i] == data[i];
+                }
+                ok = ok and same;
+            }
+            System.out.println("  level " + level + ": round trip " + (ok ? "ok" : "FAILED"));
+            System.err.println("tenor " + name + " level " + level + ": " + size + " -> " + lengths[0] + " bytes, ratio "
+                + fixed(size * 1000 / lengths[0], 3) + ", compress " + mbps(size, bestC) + " MB/s, decompress "
+                + mbps(size, bestD) + " MB/s");
+        }
+    }
+
+    public static void main(String[] args) {
+        uint64 mib = args.length > 0 ? (uint64) Numbers.parseInt64(args[0]) : 8;
+        uint64 runs = args.length > 1 ? (uint64) Numbers.parseInt64(args[1]) : 10;
+        System.err.println("tenor.util.zstd (Tenor standard library; version: the toolchain's)");
+        uint64 size = mib * 1048576;
+        run("text", text(size), runs);
+        run("binary", binary(size), runs);
+    }
+}

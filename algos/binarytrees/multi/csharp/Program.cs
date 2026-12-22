@@ -1,8 +1,9 @@
-// binary-trees, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, the trees of each depth shared between BENCH_CPU
-// System.Threading.Threads (contiguous blocks) for every depth; each node a .NET object.
-
-using System.Text;
+// binarytrees, multi table (SPEC.md, annex A.2): the single's algorithm and trees (one .NET object
+// per node, new Node(), the node before its children, each tree dropped as soon as it is checked).
+// The stretch tree and the long-lived tree are made on the main thread; the 2^(maxD - d + minD)
+// trees of each depth are split into T contiguous static blocks, thread t making
+// it*(t+1)/T - it*t/T of them, on T standard threads (System.Threading.Thread) created then joined
+// at every depth. T = BENCH_CPU, else the number of logical processors.
 
 public static class Program
 {
@@ -11,13 +12,13 @@ public static class Program
         public Node Left, Right;
     }
 
-    static Node BottomUp(int depth)
+    static Node Make(int d)
     {
         var n = new Node();
-        if (depth > 0)
+        if (d > 0)
         {
-            n.Left = BottomUp(depth - 1);
-            n.Right = BottomUp(depth - 1);
+            n.Left = Make(d - 1);
+            n.Right = Make(d - 1);
         }
         return n;
     }
@@ -34,35 +35,38 @@ public static class Program
         int minDepth = 4;
         int maxDepth = Math.Max(minDepth + 2, n);
         int stretch = maxDepth + 1;
-        var output = new StringBuilder();
-        output.Append($"stretch tree of depth {stretch}\t check: {Check(BottomUp(stretch))}\n");
-        var longLived = BottomUp(maxDepth);
+
+        Console.Write($"stretch tree of depth {stretch}\t check: {Check(Make(stretch))}\n");
+
+        var longLived = Make(maxDepth);
         for (int d = minDepth; d <= maxDepth; d += 2)
         {
-            long iterations = 1L << (maxDepth - d + minDepth);
+            long it = 1L << (maxDepth - d + minDepth);
             var checks = new long[nt];
-            var running = new Thread[nt];
+            var workers = new Thread[nt];
             for (int t = 0; t < nt; t++)
             {
-                long count = iterations * (t + 1) / nt - iterations * t / nt;
+                long count = it * (t + 1) / nt - it * t / nt;
                 int depth = d, slot = t;
-                running[t] = new Thread(() =>
+                workers[t] = new Thread(() =>
                 {
                     long c = 0;
-                    for (long i = 0; i < count; i++) c += Check(BottomUp(depth));
+                    for (long i = 0; i < count; i++)
+                    {
+                        c += Check(Make(depth));
+                    }
                     checks[slot] = c;
                 });
-                running[t].Start();
+                workers[t].Start();
             }
             long sum = 0;
             for (int t = 0; t < nt; t++)
             {
-                running[t].Join();
+                workers[t].Join();
                 sum += checks[t];
             }
-            output.Append($"{iterations}\t trees of depth {d}\t check: {sum}\n");
+            Console.Write($"{it}\t trees of depth {d}\t check: {sum}\n");
         }
-        output.Append($"long lived tree of depth {maxDepth}\t check: {Check(longLived)}\n");
-        Console.Out.Write(output.ToString());
+        Console.Write($"long lived tree of depth {maxDepth}\t check: {Check(longLived)}\n");
     }
 }

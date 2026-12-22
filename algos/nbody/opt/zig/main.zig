@@ -1,7 +1,15 @@
-// n-body, optimized table (see algos/OPT.md): the program of the single-thread table, since no
-// feature of the optimized table applies to this sequential computation; as there (see
-// single/README.md): five bodies, each a record of seven 64-bit floats, advanced by the pair loop i
-// < j with one square root per pair (no vectors, no approximate reciprocal square root).
+// nbody, opt table (SPEC.md §5.4): a copy of the single program (zig-single), as §5.4 allows when
+// no family gains 3 %; the trials and their measurements are in JOURNAL.md. Each step needs the
+// one before and has only ten pairs, too little to share between threads (family 1); the bodies are
+// already structs in an array, and a structure of arrays was 2.1 times slower in Zig (family 3);
+// advance is already inlined, and its one array leaves noalias nothing to tell (families 4 and 5);
+// the constants are already comptime (family 2).
+//
+// As in the single: five bodies (the Sun, Jupiter, Saturn, Uranus, Neptune), each a struct of
+// seven f64 in an array. The Sun gets the opposite of the total momentum, then n steps of 0.01: the
+// pair loop i < j with one square root per pair updates the velocities, then every position moves.
+// The energy is printed with 9 decimals before and after. Every sum and product is grouped as in
+// the annex.
 
 const std = @import("std");
 
@@ -21,14 +29,16 @@ fn advance(bodies: *[5]Body, dt: f64) void {
             const dx = bodies[i].x - bodies[j].x;
             const dy = bodies[i].y - bodies[j].y;
             const dz = bodies[i].z - bodies[j].z;
-            const d2 = dx * dx + dy * dy + dz * dz;
+            const d2 = (dx * dx + dy * dy) + dz * dz;
             const mag = dt / (d2 * @sqrt(d2));
-            bodies[i].vx -= dx * bodies[j].mass * mag;
-            bodies[i].vy -= dy * bodies[j].mass * mag;
-            bodies[i].vz -= dz * bodies[j].mass * mag;
-            bodies[j].vx += dx * bodies[i].mass * mag;
-            bodies[j].vy += dy * bodies[i].mass * mag;
-            bodies[j].vz += dz * bodies[i].mass * mag;
+            const mi = bodies[i].mass;
+            const mj = bodies[j].mass;
+            bodies[i].vx -= (dx * mj) * mag;
+            bodies[i].vy -= (dy * mj) * mag;
+            bodies[i].vz -= (dz * mj) * mag;
+            bodies[j].vx += (dx * mi) * mag;
+            bodies[j].vy += (dy * mi) * mag;
+            bodies[j].vz += (dz * mi) * mag;
         }
     }
     for (bodies) |*b| {
@@ -40,14 +50,13 @@ fn advance(bodies: *[5]Body, dt: f64) void {
 
 fn energy(bodies: *const [5]Body) f64 {
     var e: f64 = 0;
-    for (0..5) |i| {
-        const b = bodies[i];
-        e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
+    for (bodies, 0..) |b, i| {
+        e += (0.5 * b.mass) * ((b.vx * b.vx + b.vy * b.vy) + b.vz * b.vz);
         for (i + 1..5) |j| {
             const dx = b.x - bodies[j].x;
             const dy = b.y - bodies[j].y;
             const dz = b.z - bodies[j].z;
-            e -= b.mass * bodies[j].mass / @sqrt(dx * dx + dy * dy + dz * dz);
+            e -= (b.mass * bodies[j].mass) / @sqrt((dx * dx + dy * dy) + dz * dz);
         }
     }
     return e;
@@ -74,11 +83,9 @@ pub fn main(init: std.process.Init) !void {
     bodies[0].vx = -px / SOLAR_MASS;
     bodies[0].vy = -py / SOLAR_MASS;
     bodies[0].vz = -pz / SOLAR_MASS;
-    var buffer: [256]u8 = undefined;
-    var writer = std.Io.File.stdout().writerStreaming(init.io, &buffer);
-    const out = &writer.interface;
-    try out.print("{d:.9}\n", .{energy(&bodies)});
+    // printf of the C library: Zig's {d:.9} rounds its shortest digits half up, not the exact value
+    // (SPEC.md §4.7); 0.1234567895 would print 0.123456790 instead of 0.123456789.
+    _ = std.c.printf("%.9f\n", energy(&bodies));
     for (0..n) |_| advance(&bodies, 0.01);
-    try out.print("{d:.9}\n", .{energy(&bodies)});
-    try out.flush();
+    _ = std.c.printf("%.9f\n", energy(&bodies));
 }

@@ -1,0 +1,222 @@
+{
+ "c": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-opt": {
+  "lang": 100,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-single": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "csharp": {
+  "lang": 99.1,
+  "foreign": 0.1,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "csharp-opt": {
+  "lang": 97.8,
+  "foreign": 0.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "csharp-single": {
+  "lang": 98.1,
+  "foreign": 1.8,
+  "kernel": 0.4,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 1.2,
+   "libc": 0.5
+  }
+ },
+ "go": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "go-opt": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "go-single": {
+  "lang": 99.8,
+  "foreign": 0.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "java": {
+  "lang": 98.5,
+  "foreign": 0.1,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "java-opt": {
+  "lang": 97.3,
+  "foreign": 0.1,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 0.1
+  }
+ },
+ "java-single": {
+  "lang": 98.6,
+  "foreign": 0.7,
+  "kernel": 0.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 0.5,
+   "ld-linux-x86-64": 0.3
+  }
+ },
+ "nim": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "nim-opt": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "nim-single": {
+  "lang": 99.8,
+  "foreign": 0.1,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "rust": {
+  "lang": 92.7,
+  "foreign": 7.3,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 7.3
+  }
+ },
+ "rust-opt": {
+  "lang": 93.1,
+  "foreign": 6.9,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 6.9
+  }
+ },
+ "rust-single": {
+  "lang": 92.9,
+  "foreign": 7.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 6.9,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "tenor": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {}
+ },
+ "tenor-opt": {
+  "lang": 100,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {}
+ },
+ "tenor-single": {
+  "lang": 99.6,
+  "foreign": 0.3,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.2,
+   "libc": 0.1
+  }
+ },
+ "zig": {
+  "lang": 100,
+  "foreign": 0,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "zig-opt": {
+  "lang": 99.9,
+  "foreign": 0,
+  "kernel": 0.1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "zig-single": {
+  "lang": 99.8,
+  "foreign": 0.1,
+  "kernel": 0,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "ld-linux-x86-64": 0.1
+  }
+ }
+}

@@ -1,8 +1,10 @@
-// fasta, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md): the
-// single-thread algorithm by blocks of 1024 lines; for each block the main thread steps the linear
-// congruential generator once per nucleotide, BENCH_CPU threads (contiguous runs of lines, created
-// then joined for every block) choose the nucleotides by the linear search of the single program,
-// then the main thread writes the block.
+// fasta, multi table (SPEC.md, annex A.4): the single program's algorithm, with the random
+// sequences in blocks of B = 16384 lines of 60. For each block the main thread steps the one
+// generator once per nucleotide, in order; then T threads (BENCH_CPU, created with std.Thread.spawn
+// then joined for each block) each choose the nucleotides of a contiguous run of lines, L*t/T to
+// L*(t+1)/T, by the single's linear search into the block buffer; then the main thread writes the
+// block in one writeAll to the single's stdout writer (64 KiB buffer). The ALU repeat stays on the
+// main thread, line by line.
 
 const std = @import("std");
 
@@ -10,7 +12,7 @@ const IM: u32 = 139968;
 const IA: u32 = 3877;
 const IC: u32 = 29573;
 const LINE = 60;
-const BLOCK_LINES = 1024;
+const BLOCK_LINES = 16384;
 
 const ALU = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG" ++
     "GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA" ++
@@ -44,54 +46,53 @@ fn repeat(out: *std.Io.Writer, header: []const u8, count_in: usize) !void {
     }
 }
 
+fn threads(env: *const std.process.Environ.Map) usize {
+    if (env.get("BENCH_CPU")) |s| {
+        const t = std.fmt.parseInt(usize, s, 10) catch 0;
+        if (t > 0) return t;
+    }
+    return std.Thread.getCpuCount() catch 1;
+}
+
+// The lines first to last of a block of m draws r: their nucleotides at byte 61*l of block.
 fn lines(r: []const f64, block: []u8, cumulative: []const f64, symbols: []const u8, m: usize, first: usize, last: usize) void {
     const k = symbols.len;
     for (first..last) |l| {
         const start = l * LINE;
         const n = @min(m - start, LINE);
-        const at = l * (LINE + 1);
-        for (0..n) |i| {
-            const x = r[start + i];
+        const line = block[l * (LINE + 1) ..][0 .. n + 1];
+        for (line[0..n], r[start..][0..n]) |*c, x| {
             var j: usize = 0;
             while (j < k - 1 and x >= cumulative[j]) j += 1;
-            block[at + i] = symbols[j];
+            c.* = symbols[j];
         }
-        block[at + n] = '\n';
+        line[n] = '\n';
     }
 }
 
-/// BENCH_CPU (benchmark harness) when it holds a positive number, else the processors available.
-fn benchCpu() !usize {
-    if (std.c.getenv("BENCH_CPU")) |p| {
-        const n = std.fmt.parseInt(usize, std.mem.span(p), 10) catch 0;
-        if (n > 0) return n;
-    }
-    return std.Thread.getCpuCount();
-}
-
-fn random(out: *std.Io.Writer, header: []const u8, comptime symbols: []const u8, probabilities: [symbols.len]f64, count_in: usize) !void {
-    var cumulative: [symbols.len]f64 = undefined;
+fn random(out: *std.Io.Writer, nt: usize, header: []const u8, symbols: []const u8, probabilities: []const f64, count_in: usize) !void {
+    var buffer: [16]f64 = undefined;
+    const cumulative = buffer[0..probabilities.len];
     var sum: f64 = 0;
-    for (probabilities, 0..) |p, i| {
+    for (probabilities, cumulative) |p, *c| {
         sum += p;
-        cumulative[i] = sum;
+        c.* = sum;
     }
     try out.writeAll(header);
     const allocator = std.heap.c_allocator;
-    const running = try allocator.alloc(std.Thread, try benchCpu());
-    defer allocator.free(running);
-    const nt = running.len;
     const r = try allocator.alloc(f64, BLOCK_LINES * LINE);
     defer allocator.free(r);
     const block = try allocator.alloc(u8, BLOCK_LINES * (LINE + 1));
     defer allocator.free(block);
+    const running = try allocator.alloc(std.Thread, nt);
+    defer allocator.free(running);
     var count = count_in;
     while (count > 0) {
         const m = @min(count, BLOCK_LINES * LINE);
         const nl = (m + LINE - 1) / LINE;
         for (r[0..m]) |*x| x.* = randomNext();
-        for (running, 0..) |*t, k| {
-            t.* = try std.Thread.spawn(.{}, lines, .{ r, block, &cumulative, symbols, m, nl * k / nt, nl * (k + 1) / nt });
+        for (running, 0..) |*t, i| {
+            t.* = try std.Thread.spawn(.{}, lines, .{ r, block, cumulative, symbols, m, nl * i / nt, nl * (i + 1) / nt });
         }
         for (running) |t| t.join();
         try out.writeAll(block[0 .. m + nl]);
@@ -99,48 +100,15 @@ fn random(out: *std.Io.Writer, header: []const u8, comptime symbols: []const u8,
     }
 }
 
-fn originalMain() !void {
-    const out = compatStdout();
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: usize = if (arg_it.next()) |a| try std.fmt.parseInt(usize, a, 10) else 1000;
-    try repeat(out, ">ONE Homo sapiens alu\n", n * 2);
-    try random(out, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY", .{ 0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 }, n * 3);
-    try random(out, ">THREE Homo sapiens frequency\n", "acgt", .{ 0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008 }, n * 5);
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
 pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const n: usize = if (args.len > 1) try std.fmt.parseInt(usize, args[1], 10) else 1000;
+    const nt = threads(init.environ_map);
+    var buffer: [1 << 16]u8 = undefined;
+    var writer = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &writer.interface;
+    try repeat(out, ">ONE Homo sapiens alu\n", n * 2);
+    try random(out, nt, ">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY", &.{ 0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 }, n * 3);
+    try random(out, nt, ">THREE Homo sapiens frequency\n", "acgt", &.{ 0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008 }, n * 5);
+    try out.flush();
 }

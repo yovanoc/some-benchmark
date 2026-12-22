@@ -1,0 +1,1 @@
+clang {src} -o {exe} $(pkg-config --cflags --libs-only-L json-glib-1.0) -ljson-glib-1.0 -lgobject-2.0 -lglib-2.0

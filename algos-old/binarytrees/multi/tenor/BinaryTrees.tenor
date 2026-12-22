@@ -1,0 +1,94 @@
+import tenor.math.Numbers;
+
+/**
+ * binary-trees, multithreaded, the plain algorithm of the multi-thread table (see
+ * multi/README.md): the single-thread algorithm, the trees of each depth shared between
+ * BENCH_CPU Threads (contiguous blocks) for every depth; the default memory management of the
+ * Tenor runtime (reference counting, one heap allocation per node).
+ */
+public class BinaryTrees {
+    static final class Node {
+        Node left;
+        Node right;
+    }
+
+    static Node make(int32 depth) {
+        Node n = new Node();
+        if (depth > 0) {
+            n.left = make(depth - 1);
+            n.right = make(depth - 1);
+        }
+        return n;
+    }
+
+    static int64 check(Node n) {
+        if (n.left == None) {
+            return 1;
+        }
+        return 1 + check(n.left) + check(n.right);
+    }
+
+    static final class Trees implements Runnable {
+        final int32 depth;
+        final int64 count;
+        final int64[] checks;
+        final int32 slot;
+
+        Trees(int32 depth, int64 count, int64[] checks, int32 slot) {
+            this.depth = depth;
+            this.count = count;
+            this.checks = checks;
+            this.slot = slot;
+        }
+
+        public void run() {
+            int64 c = 0;
+            for (int64 i = 0; i < count; i = i + 1) {
+                c = c + check(make(depth));
+            }
+            checks[slot] = c;
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static int32 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (int32) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (int32) Runtime.getRuntime().availableProcessors();
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 21;
+        int32 nt = threads();
+        int32 minDepth = 4;
+        int32 maxDepth = n < minDepth + 2 ? minDepth + 2 : n;
+        int32 stretch = maxDepth + 1;
+        System.out.println("stretch tree of depth " + stretch + "\t check: " + check(make(stretch)));
+        Node longLived = make(maxDepth);
+        for (int32 d = minDepth; d <= maxDepth; d = d + 2) {
+            int64 iterations = ((int64) 1) << (maxDepth - d + minDepth);
+            int64[] checks = new int64[(uint64) nt];
+            Thread[] running = new Thread[(uint64) nt];
+            for (int32 t = 0; t < nt; t = t + 1) {
+                int64 count = iterations * (int64) (t + 1) / (int64) nt - iterations * (int64) t / (int64) nt;
+                running[t] = new Thread(new Trees(d, count, checks, t));
+                running[t].start();
+            }
+            int64 c = 0;
+            for (int32 t = 0; t < nt; t = t + 1) {
+                running[t].join();
+                c = c + checks[t];
+            }
+            System.out.println(iterations + "\t trees of depth " + d + "\t check: " + c);
+        }
+        System.out.println("long lived tree of depth " + maxDepth + "\t check: " + check(longLived));
+    }
+}

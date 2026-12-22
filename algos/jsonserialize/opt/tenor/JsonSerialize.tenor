@@ -1,71 +1,351 @@
-import tenor.json.JSONDocument;
+// jsonserialize, table opt (SPEC.md §5.4 and annex A.6), Tenor, no library. The single's algorithm
+// and tree, with one feature of §5.4, family 7 (regions): each round's tree is allocated in a region
+// opened for the round (new<region(r)>) and released as a whole once written, instead of being left
+// to the garbage collector; the strings of the nodes stay in the heap. A list of the tree (members
+// of an object, items of an array) is the single's list born empty, in the region: an array that
+// doubles when full (as ArrayList and Rust's Vec), since an ArrayList keeps its array in the heap,
+// which may not hold regional nodes. The single's description follows.
+//
+// jsonserialize, table single (SPEC.md, annex A.6), Tenor, no library. 10 times: builds the document
+// of n records (generator from state 42) as a tree of nodes allocated one by one (a base class with
+// a kind field, a subclass per kind; objects: ArrayList of (key, node) pairs in insertion order,
+// arrays: ArrayList of nodes, every list born empty), writes it with a hand-written recursive
+// serializer into a byte buffer born empty and doubled when full (strings escaped by hand and
+// written in UTF-8, numbers through the standard conversion of int64 and fp64 to text), then drops
+// the tree. Prints the bytes of the 10 texts and the CRC-32 (IEEE, hand-written on a 256-entry
+// table) of the last one.
+
 import tenor.math.Numbers;
-import tenor.util.concurrent.AtomicInt64;
-import tenor.util.zip.CRC32;
 
-/**
- * jsonserialize, optimized table (see algos/OPT.md): the single-thread algorithm
- * (single/README.md), with the ten builds and writes (independent rounds) run by BENCH_CPU Threads
- * taking rounds from an atomic counter; the text of the last round is checked: the standard JSON
- * library of the language (tenor.json). 10 times, builds the document of n records described in
- * JsonDocument and writes it in compact UTF-8 form. Prints the size and the CRC-32 (IEEE) of the
- * last text.
- */
-public final class JsonSerialize {
-    /** Takes rounds until none is left; each builds the document and writes it. */
-    static final class Rounds implements Runnable {
-        final uint64 n;
-        final AtomicInt64 next;
-        final uint8[][] texts;
+public class JsonSerialize {
+    static final int32 BOOL = 0;
+    static final int32 INT = 1;
+    static final int32 FLOAT = 2;
+    static final int32 STRING = 3;
+    static final int32 ARRAY = 4;
+    static final int32 OBJECT = 5;
 
-        Rounds(uint64 n, AtomicInt64 next, uint8[][] texts) {
-            this.n = n;
-            this.next = next;
-            this.texts = texts;
-        }
+    /** A node, allocated one by one: its kind, and the subclass of that kind. */
+    static class Node {
+        final int32 kind;
 
-        public void run() {
-            while (true) {
-                int64 round = next.addAndGet(1) - 1;
-                if (round >= 10) {
-                    return;
-                }
-                texts[round] = JsonDocument.build(n).toUtf8();
-            }
+        Node(int32 kind) {
+            this.kind = kind;
         }
     }
 
-    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
-    static int32 threads() {
-        String value = System.getenv("BENCH_CPU");
-        if (value != None and (not value.isEmpty())) {
-            try {
-                int64 t = Numbers.parseInt64(value);
-                if (t > 0) {
-                    return (int32) t;
-                }
-            } catch (NumberFormatException e) {
-            }
+    static final class BoolNode extends Node {
+        final boolean value;
+
+        BoolNode(boolean value) {
+            super(BOOL);
+            this.value = value;
         }
-        return (int32) Runtime.getRuntime().availableProcessors();
     }
 
-    public static void main(String[] args) throws InterruptedException {
-        uint64 n = args.length > 0 ? Numbers.parseUint64(args[0]) : 1000;
-        uint8[][] texts = new uint8[10][];
-        AtomicInt64 next = new AtomicInt64(0);
-        int32 nt = threads();
-        Thread[] running = new Thread[(uint64) nt];
-        for (int32 t = 0; t < nt; t = t + 1) {
-            running[t] = new Thread(new Rounds(n, next, texts));
-            running[t].start();
+    static final class IntNode extends Node {
+        final int64 value;
+
+        IntNode(int64 value) {
+            super(INT);
+            this.value = value;
         }
-        for (int32 t = 0; t < nt; t = t + 1) {
-            running[t].join();
+    }
+
+    static final class FloatNode extends Node {
+        final fp64 value;
+
+        FloatNode(fp64 value) {
+            super(FLOAT);
+            this.value = value;
         }
-        uint8[] text = texts[9];
-        CRC32 crc = new CRC32();
-        crc.update(text);
-        System.out.println("bytes=" + text.length + " crc32=" + crc.getValue());
+    }
+
+    static final class StringNode extends Node {
+        final String value;
+
+        StringNode(String value) {
+            super(STRING);
+            this.value = value;
+        }
+    }
+
+    /** The items: the first size entries of items. */
+    static final class ArrayNode extends Node {
+        final Node[] items;
+        final uint64 size;
+
+        ArrayNode(Node[] items, uint64 size) {
+            super(ARRAY);
+            this.items = items;
+            this.size = size;
+        }
+    }
+
+    /** A member: a struct, held in the list itself, as Rust's tuple in its Vec (SPEC.md, annex A.6). */
+    static struct Pair {
+        String key;
+        Node value;
+
+        /** An empty entry, for the room of a list beyond its size. */
+        Pair() {
+            this.key = "";
+            this.value = NO_NODE;
+        }
+
+        Pair(String key, Node value) {
+            this.key = key;
+            this.value = value;
+        }
+    }
+
+    /** The value of an empty entry of a list of members: no node of a tree points to it. */
+    static final Node NO_NODE = new Node(BOOL);
+
+    /** Members in insertion order, no hash table: the first size entries of members. */
+    static final class ObjectNode extends Node {
+        final Pair[] members;
+        final uint64 size;
+
+        ObjectNode(Pair[] members, uint64 size) {
+            super(OBJECT);
+            this.members = members;
+            this.size = size;
+        }
+    }
+
+    /** The first capacity of a list, doubled when it is full (as Rust's Vec). */
+    static final uint64 FIRST_CAPACITY = 4;
+
+    /** state = state × 6364136223846793005 + 1442695040888963407 (mod 2^64), r = state >> 33. */
+    static final class Gen {
+        uint64 state = 42;
+
+        uint64 next() {
+            state = state * 6364136223846793005 + 1442695040888963407;
+            return state >> 33;
+        }
+
+        /**
+         * Record i, members in alphabetical order, each draw in writing order (the count of tags
+         * before the tags). Each list is born with FIRST_CAPACITY entries: the record's 8 members
+         * double it once, before the fifth; 4 scores and at most 3 tags fit.
+         */
+        Node record(region t, uint64 i) {
+            Pair[] r = new<region(t)> Pair[FIRST_CAPACITY];
+            r[0] = new Pair("active", new<region(t)> BoolNode(next() % 2 == 0));
+            r[1] = new Pair("big", new<region(t)> IntNode((int64) (next() % 1000000007) * 1000));
+            r[2] = new Pair("id", new<region(t)> IntNode((int64) i));
+            r[3] = new Pair("name", new<region(t)> StringNode("user-" + next() % 1000000));
+            Pair[] depth = new<region(t)> Pair[FIRST_CAPACITY];
+            depth[0] = new Pair("value", new<region(t)> IntNode((int64) (i % 1000)));
+            Pair[] nested = new<region(t)> Pair[FIRST_CAPACITY];
+            nested[0] = new Pair("depth", new<region(t)> ObjectNode(depth, 1));
+            Pair[] bigger = new<region(t)> Pair[2 * FIRST_CAPACITY];
+            for (uint64 c = 0; c < FIRST_CAPACITY; c = c + 1) {
+                bigger[c] = r[c];
+            }
+            r = bigger;
+            r[4] = new Pair("nested", new<region(t)> ObjectNode(nested, 1));
+            r[5] = new Pair("note", new<region(t)> StringNode(i % 16 == 0 ? "line\n\"quoted\"\\end" : "note " + i));
+            Node[] scores = new<region(t)> Node[FIRST_CAPACITY];
+            for (uint64 k = 0; k < 4; k = k + 1) {
+                scores[k] = new<region(t)> FloatNode((fp64) (2 * (next() % 200000) + 1) / 4.0);
+            }
+            r[6] = new Pair("scores", new<region(t)> ArrayNode(scores, 4));
+            uint64 count = next() % 4;
+            Node[] tags = new<region(t)> Node[FIRST_CAPACITY];
+            for (uint64 k = 0; k < count; k = k + 1) {
+                tags[k] = new<region(t)> StringNode("t" + next() % 50);
+            }
+            r[7] = new Pair("tags", new<region(t)> ArrayNode(tags, count));
+            return new<region(t)> ObjectNode(r, 8);
+        }
+    }
+
+    /** A byte buffer born empty, its array doubled when full (as Rust's Vec<u8>). */
+    static final class Bytes {
+        uint8[] bytes = new uint8[64];
+        uint64 length;
+
+        /** Room for n more bytes: the array doubled until they fit. */
+        void reserve(uint64 n) {
+            if (length + n > bytes.length) {
+                uint64 size = 2 * bytes.length;
+                while (size < length + n) {
+                    size = 2 * size;
+                }
+                uint8[] bigger = new uint8[size];
+                System.arraycopy(bytes, 0, bigger, 0, length);
+                bytes = bigger;
+            }
+        }
+
+        void add(uint8 b) {
+            if (length == bytes.length) {
+                reserve(1);
+            }
+            bytes[length] = b;
+            length = length + 1;
+        }
+
+        /** The bytes of b, copied at once (Rust's extend_from_slice). */
+        void addAll(uint8[] b) {
+            reserve(b.length);
+            System.arraycopy(b, 0, bytes, length, b.length);
+            length = length + b.length;
+        }
+
+        /** The UTF-8 bytes of s, copied at once, without an intermediate array. */
+        void text(String s) {
+            uint64 n = s.byteLength();
+            reserve(n);
+            s.copyUtf8To(bytes, length);
+            length = length + n;
+        }
+    }
+
+    // The escapes and literals, as bytes (Rust writes b"\\\"" and b"true").
+    static final uint8[] ESC_QUOTE = "\\\"".toUtf8();
+    static final uint8[] ESC_BACKSLASH = "\\\\".toUtf8();
+    static final uint8[] ESC_NEWLINE = "\\n".toUtf8();
+    static final uint8[] ESC_RETURN = "\\r".toUtf8();
+    static final uint8[] ESC_TAB = "\\t".toUtf8();
+    static final uint8[] ESC_U00 = "\\u00".toUtf8();
+    static final uint8[] TRUE_BYTES = "true".toUtf8();
+    static final uint8[] FALSE_BYTES = "false".toUtf8();
+    static final uint8[] HEX = "0123456789abcdef".toUtf8();
+
+    /**
+     * Escapes quote, backslash, newline, carriage return and tab as \" \\ \n \r \t, the other bytes
+     * under 0x20 as a backslash, u00 and two lowercase hex digits; the rest as is. Walks the UTF-8
+     * bytes of s, as Rust walks s.as_bytes(): a byte of a multi-byte character is at least 0x80 and
+     * is copied as is.
+     */
+    static void string(Bytes out, String s) {
+        out.add(34);
+        uint64 n = s.byteLength();
+        for (uint64 k = 0; k < n; k = k + 1) {
+            uint8 c = s.getByte(k);
+            if (c == 34) {
+                out.addAll(ESC_QUOTE);
+            } else if (c == 92) {
+                out.addAll(ESC_BACKSLASH);
+            } else if (c == 10) {
+                out.addAll(ESC_NEWLINE);
+            } else if (c == 13) {
+                out.addAll(ESC_RETURN);
+            } else if (c == 9) {
+                out.addAll(ESC_TAB);
+            } else if (c < 0x20) {
+                out.addAll(ESC_U00);
+                out.add(HEX[(uint64) (c >> 4)]);
+                out.add(HEX[(uint64) (c & 15)]);
+            } else {
+                out.add(c);
+            }
+        }
+        out.add(34);
+    }
+
+    // Bytes are written as their ASCII codes: { 123, } 125, [ 91, ] 93, , 44, : 58.
+    static void write(Bytes out, Node n) {
+        int32 kind = n.kind;
+        if (kind == BOOL) {
+            out.addAll(((BoolNode) n).value ? TRUE_BYTES : FALSE_BYTES);
+        } else if (kind == INT) {
+            out.text("" + ((IntNode) n).value);
+        } else if (kind == FLOAT) {
+            // The text of an fp64: the shortest that reads back the same value, without exponent
+            // from 10^-3 to 10^7.
+            out.text("" + ((FloatNode) n).value);
+        } else if (kind == STRING) {
+            string(out, ((StringNode) n).value);
+        } else if (kind == ARRAY) {
+            ArrayNode a = (ArrayNode) n;
+            out.add(91);
+            for (uint64 k = 0; k < a.size; k = k + 1) {
+                if (k > 0) {
+                    out.add(44);
+                }
+                write(out, a.items[k]);
+            }
+            out.add(93);
+        } else {
+            ObjectNode o = (ObjectNode) n;
+            out.add(123);
+            for (uint64 k = 0; k < o.size; k = k + 1) {
+                if (k > 0) {
+                    out.add(44);
+                }
+                string(out, o.members[k].key);
+                out.add(58);
+                write(out, o.members[k].value);
+            }
+            out.add(125);
+        }
+    }
+
+    /** CRC-32 (IEEE): the table of the reflected polynomial 0xEDB88320, then one step per byte. */
+    static uint32 crc32(uint8[] bytes, uint64 length) {
+        uint32[] table = new uint32[256];
+        for (uint32 k = 0; k < 256; k = k + 1) {
+            uint32 c = k;
+            for (int32 j = 0; j < 8; j = j + 1) {
+                c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            }
+            table[k] = c;
+        }
+        uint32 crc = 0xFFFFFFFF;
+        for (uint64 i = 0; i < length; i = i + 1) {
+            crc = table[(crc ^ (uint32) bytes[i]) & 0xFF] ^ (crc >> 8);
+        }
+        return crc ^ 0xFFFFFFFF;
+    }
+
+    static Node build(region t, uint64 n) {
+        Gen g = new Gen();
+        Node[] records = new<region(t)> Node[FIRST_CAPACITY];
+        for (uint64 i = 0; i < n; i = i + 1) {
+            Node record = g.record(region t, i);
+            if (i == records.length) {
+                Node[] bigger = new<region(t)> Node[2 * i];
+                for (uint64 c = 0; c < i; c = c + 1) {
+                    bigger[c] = records[c];
+                }
+                records = bigger;
+            }
+            records[i] = record;
+        }
+        Pair[] root = new<region(t)> Pair[FIRST_CAPACITY];
+        root[0] = new Pair("count", new<region(t)> IntNode((int64) n));
+        root[1] = new Pair("records", new<region(t)> ArrayNode(records, n));
+        return new<region(t)> ObjectNode(root, 2);
+    }
+
+    /**
+     * Bytes reserved for the tree of n records: REGION_PER_RECORD per record, plus a page. A record
+     * takes less than 768 bytes in the region (measured: 512 run out); 1024 leaves room for the
+     * array of records, doubled as it fills.
+     */
+    static int64 regionBytes(uint64 n) {
+        return (int64) n * REGION_PER_RECORD + 4096;
+    }
+
+    static final int64 REGION_PER_RECORD = 1024;
+
+    public static void main(String[] args) {
+        uint64 n = args.length > 0 ? (uint64) Numbers.parseInt64(args[0]) : 1000;
+        uint64 bytes = 0;
+        Bytes last = new Bytes();
+        for (int32 round = 0; round < 10; round = round + 1) {
+            Bytes text = new Bytes();
+            region (tree, regionBytes(n)) {
+                write(text, build(region tree, n));
+            }
+            bytes = bytes + text.length;
+            last = text;
+        }
+        System.out.println("bytes=" + bytes + " crc32=" + crc32(last.bytes, last.length));
     }
 }

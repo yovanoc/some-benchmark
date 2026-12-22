@@ -1,10 +1,11 @@
+// mandelbrot, multi table (SPEC.md, annex A.8): the single's pixels (scalar 64-bit floating point,
+// at most 50 iterations, escape test after each one, 8 pixels per byte), the image kept in memory
+// and its rows split into T = BENCH_CPU blocks of contiguous rows [n*t/T, n*(t+1)/T), one Thread per
+// block, created once then joined. The main thread then writes the header and the whole image at
+// once.
+
 import tenor.math.Numbers;
 
-/**
- * mandelbrot, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
- * the single-thread algorithm on BENCH_CPU blocks of contiguous rows, one Thread per block, the
- * image kept in memory and written once all the threads are joined.
- */
 public class Mandelbrot {
     static final int32 ITERATIONS = 50;
 

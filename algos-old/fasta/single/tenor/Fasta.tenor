@@ -1,0 +1,83 @@
+import tenor.math.Numbers;
+
+/**
+ * fasta, single-threaded, the plain algorithm of the single-thread table (see single/README.md): one
+ * linear congruential generator stepped once per nucleotide, the nucleotide chosen by a linear
+ * search in the cumulative probabilities, the lines of 60 written one by one through System.out.
+ */
+public class Fasta {
+    static final uint32 IM = 139968;
+    static final uint32 IA = 3877;
+    static final uint32 IC = 29573;
+    static final int32 LINE = 60;
+    static uint32 seed = 42;
+
+    static final String ALU =
+        "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG"
+        + "GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA"
+        + "CCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAAT"
+        + "ACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCA"
+        + "GCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGG"
+        + "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC"
+        + "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
+
+    static fp64 randomNext() {
+        seed = (seed * IA + IC) % IM;
+        return (fp64) seed / (fp64) IM;
+    }
+
+    static void repeat(String header, int32 count) {
+        System.out.print(header);
+        uint8[] alu = ALU.toUtf8();
+        int32 len = (int32) alu.length;
+        uint8[] line = new uint8[(uint64) (LINE + 1)];
+        int32 pos = 0;
+        while (count > 0) {
+            int32 n = count < LINE ? count : LINE;
+            for (int32 i = 0; i < n; i = i + 1) {
+                line[i] = alu[pos];
+                pos = pos + 1 == len ? 0 : pos + 1;
+            }
+            line[n] = (uint8) 10;
+            System.out.write(line, 0, (uint64) (n + 1));
+            count = count - n;
+        }
+    }
+
+    static void random(String header, String symbolText, fp64[] probabilities, int32 count) {
+        uint8[] symbols = symbolText.toUtf8();
+        int32 k = (int32) symbols.length;
+        fp64[] cumulative = new fp64[(uint64) k];
+        fp64 sum = 0.0;
+        for (int32 i = 0; i < k; i = i + 1) {
+            sum = sum + probabilities[i];
+            cumulative[i] = sum;
+        }
+        System.out.print(header);
+        uint8[] line = new uint8[(uint64) (LINE + 1)];
+        while (count > 0) {
+            int32 n = count < LINE ? count : LINE;
+            for (int32 i = 0; i < n; i = i + 1) {
+                fp64 r = randomNext();
+                int32 j = 0;
+                while (j < k - 1 and r >= cumulative[j]) {
+                    j = j + 1;
+                }
+                line[i] = symbols[j];
+            }
+            line[n] = (uint8) 10;
+            System.out.write(line, 0, (uint64) (n + 1));
+            count = count - n;
+        }
+    }
+
+    public static void main(String[] args) {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 1000;
+        repeat(">ONE Homo sapiens alu\n", n * 2);
+        random(">TWO IUB ambiguity codes\n", "acgtBDHKMNRSVWY",
+            [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02], n * 3);
+        random(">THREE Homo sapiens frequency\n", "acgt",
+            [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], n * 5);
+        System.out.flush();
+    }
+}

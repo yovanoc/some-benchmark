@@ -1,9 +1,0 @@
-[package]
-name = "zstd-rust-opt"
-version = "0.1.0"
-edition = "2021"
-
-# zstd-sys: the Rust binding of libzstd 1.5.7 (its C sources built by the cc crate), the library under
-# the zstd crate. No pure Rust implementation is used (none is available offline on this machine).
-[dependencies]
-zstd-sys = { version = "=2.0.16", default-features = false }

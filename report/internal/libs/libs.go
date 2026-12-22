@@ -2,13 +2,15 @@
 // the standard library of their language, found in the files that build them, so that none can be
 // forgotten:
 //   - C: the -l of its build file, the .c files it compiles from include/, a header copied next
-//     to its source (khash.h), the POSIX regex of the C library (#include <regex.h>);
+//     to its source, the POSIX regex of the C library (#include <regex.h>), uthash (#include
+//     <uthash.h>, headers only);
 //   - Zig: its libs file, the POSIX regex of the C library (extern fn regcomp);
 //   - Rust: the [dependencies] of its Cargo.toml;
 //   - Go: the -l of its #cgo LDFLAGS, and imports outside the standard library (a dot in the path);
 //   - Java: its maven file, and java.lang.foreign lookups of "libX";
 //   - C#: the "libX" of its DllImport;
-//   - Nim: its passL -l and the <X.h> headers of its importc.
+//   - Nim: its nimble file (Nimble packages; regex is nim-regex), its passL -l and the <X.h>
+//     headers of its importc.
 //
 // Tenor is not scanned: its programs import only their standard library. A library
 // missing from Libs is an error: add it there, with what the standard library lacks.
@@ -24,10 +26,6 @@ import (
 	"strings"
 )
 
-// LangNames are the names of the languages shown in the notes.
-var LangNames = map[string]string{"c": "C", "zig": "Zig", "rust": "Rust", "go": "Go", "java": "Java",
-	"csharp": "C#", "nim": "Nim", "tenor": "Tenor"}
-
 // Lib describes a library: what the standard library lacks, the text of the note, and whether it
 // is written in C (other languages then say how they call it).
 type Lib struct {
@@ -39,29 +37,33 @@ type Lib struct {
 // Libs maps each known library to its description; nil marks a companion of another library of
 // the program, without a note of its own.
 var Libs = map[string]*Lib{
-	"gmp":        {"de grands entiers", "GMP (bibliothèque C tierce)", true},
-	"num-bigint": {"de grands entiers", "crate num-bigint (bibliothèque tierce)", false},
-	"num-traits": nil,
-	"yyjson":     {"de JSON", "yyjson (bibliothèque tierce)", false},
-	"serde_json": {"de JSON", "serde_json (bibliothèque tierce)", false},
-	"jackson":    {"de JSON", "Jackson (bibliothèque tierce)", false},
-	"regex-libc": {"d'expressions régulières", "regex POSIX de la libc (glibc)", true},
-	"regex":      {"d'expressions régulières", "crate regex (bibliothèque tierce)", false},
-	"khash":      {"de table de hachage", "khash de klib (bibliothèque C tierce de référence, en-tête copié à côté du programme)", false},
-	"zstd":       {"de zstd", "libzstd (bibliothèque C de référence)", true},
-	"zstd-sys":   {"de zstd", "libzstd (bibliothèque C de référence), appelée par crate zstd-sys", false},
-	"uv":         {"de tâches légères", "boucle d'événements libuv (bibliothèque C tierce de référence), un thread", true},
-	"tokio":      {"de tâches légères", "runtime tokio (bibliothèque tierce)", false},
+	"gmp":                                {"de grands entiers", "GMP (bibliothèque C tierce)", true},
+	"num-bigint":                         {"de grands entiers", "crate num-bigint (bibliothèque tierce)", false},
+	"num-traits":                         nil,
+	"bigints":                            {"de grands entiers", "paquet Nimble bigints (bibliothèque tierce)", false},
+	"jansson":                            {"de JSON", "Jansson (bibliothèque C tierce)", true},
+	"json-c":                             {"de JSON", "json-c (bibliothèque C tierce)", true},
+	"json-glib-1.0":                      {"de JSON", "json-glib (bibliothèque C tierce, sur GLib)", true},
+	"gio-2.0":                            nil,
+	"gobject-2.0":                        nil,
+	"glib-2.0":                           nil,
+	"serde_json":                         {"de JSON", "serde_json (bibliothèque tierce)", false},
+	"serde":                              nil,
+	"jackson":                            {"de JSON", "Jackson (bibliothèque tierce)", false},
+	"gson":                               {"de JSON", "Gson (bibliothèque tierce)", false},
+	"uthash":                             {"de table de hachage", "uthash (en-têtes C tiers)", true},
+	"regex-libc":                         {"d'expressions régulières", "regex POSIX de la libc (glibc)", true},
+	"regex":                              {"d'expressions régulières", "crate regex (bibliothèque tierce)", false},
+	"nim-regex":                          {"d'expressions régulières", "paquet Nimble regex (bibliothèque tierce)", false},
+	"zstd":                               {"de zstd", "libzstd (bibliothèque C de référence)", true},
+	"zstd-jni":                           {"de zstd", "libzstd (bibliothèque C de référence), appelée par zstd-jni (JNI)", false},
+	"github.com/klauspost/compress/zstd": {"de zstd", "klauspost/compress/zstd (bibliothèque tierce, en Go)", false},
+	"tokio":                              {"de tâches légères", "runtime tokio (bibliothèque tierce)", false},
 }
 
 // cCall says how each language calls a library written in C (added to the note).
 var cCall = map[string]string{"zig": "lien direct", "go": "cgo", "java": "java.lang.foreign",
-	"csharp": "P/Invoke", "nim": "importc"}
-
-// gaps replace "pas <gap> dans la bibliothèque standard" when the standard library says more.
-var gaps = map[[2]string]string{
-	{"zig", "de tâches légères"}: "pas de tâches légères utilisables dans la bibliothèque standard (std.Io.Evented ne compile pas en 0.17.1)",
-}
+	"csharp": "P/Invoke", "nim": "un paquet Nimble"}
 
 // system lists the libraries every program may link (the C library and the system's) and the
 // headers of the C library.
@@ -72,6 +74,7 @@ var (
 	reLink      = regexp.MustCompile(`(?:^|\s)-l(\w[\w.+-]*)`)
 	reIncludeC  = regexp.MustCompile(`include/(\w+)\.c\b`)
 	reRegexH    = regexp.MustCompile(`#include\s*<regex\.h>`)
+	reUthashH   = regexp.MustCompile(`#include\s*<uthash\.h>`)
 	reRegcomp   = regexp.MustCompile(`extern fn regcomp\b`)
 	reDeps      = regexp.MustCompile(`(?ms)^\[dependencies\]\n(.*?)(?:^\[|\z)`)
 	reDepName   = regexp.MustCompile(`(?m)^([\w-]+)\s*=`)
@@ -129,8 +132,12 @@ func Found(d, lang string) []string {
 		for _, h := range headers {
 			out = append(out, strings.TrimSuffix(filepath.Base(h), ".h"))
 		}
-		if reRegexH.MatchString(sources(d, ".c")) {
+		code := sources(d, ".c")
+		if reRegexH.MatchString(code) {
 			out = append(out, "regex-libc")
+		}
+		if reUthashH.MatchString(code) {
+			out = append(out, "uthash")
 		}
 	case "zig":
 		out = append(out, strings.Fields(read(filepath.Join(d, "libs")))...)
@@ -149,8 +156,10 @@ func Found(d, lang string) []string {
 		out = append(out, groups(reGoImport, code)...)
 	case "java":
 		for a := range strings.FieldsSeq(read(filepath.Join(d, "maven"))) {
-			if strings.Contains(a, "jackson") {
-				a = "jackson"
+			for _, lib := range []string{"jackson", "gson", "zstd-jni"} {
+				if strings.Contains(a, lib) {
+					a = lib
+				}
 			}
 			out = append(out, a)
 		}
@@ -160,6 +169,14 @@ func Found(d, lang string) []string {
 			out = append(out, groups(reQuotedLib, code)...)
 		}
 	case "nim":
+		for _, l := range strings.Split(read(filepath.Join(d, "nimble")), "\n") {
+			if f := strings.Fields(l); len(f) > 0 {
+				if f[0] == "regex" { // nim-regex, not the crate
+					f[0] = "nim-regex"
+				}
+				out = append(out, f[0])
+			}
+		}
 		code := sources(d, ".nim")
 		for _, flags := range groups(rePassL, code) {
 			out = append(out, groups(reLink, flags)...)
@@ -200,29 +217,42 @@ func Note(d, lang string) (string, error) {
 		if call, ok := cCall[lang]; ok && lib.InC {
 			text += ", appelée par " + call
 		}
-		gap, ok := gaps[[2]string{lang, lib.Gap}]
-		if !ok {
-			gap = "pas " + lib.Gap + " dans la bibliothèque standard"
-		}
-		parts = append(parts, gap+" : "+text)
+		parts = append(parts, text)
 	}
 	if len(parts) == 0 {
 		return "", nil
 	}
-	name := LangNames[lang]
-	if name == "" {
-		name = lang
-	}
-	return name + " : " + strings.Join(parts, " ; "), nil
+	// The library alone: that it is not the standard library goes without saying.
+	return strings.Join(parts, " ; "), nil
 }
 
-// ProgramDir returns the directory of a program: ALGO/single/LANG, ALGO/opt/LANG or ALGO/multi/LABEL.
+// ProgramDir returns the directory of a program: ALGO/single/LANG, ALGO/opt/LANG,
+// ALGO/eco-single/LANG, ALGO/multi/LABEL or ALGO/eco-multi/DIR (label DIR-eco), or LANG/BIB/ in a
+// cell with several libraries (see Programs).
 func ProgramDir(algos, algo, table, label, lang string) string {
-	if table == "multi" {
+	cell, cellLabel := filepath.Join(algos, algo, table, lang), lang+"-"+table
+	switch table {
+	case "multi":
+		cellLabel = lang
+	case "eco-multi":
+		cellLabel = lang + "-eco"
+	}
+	for _, bib := range libraryDirs(cell) {
+		if lang+"-"+bib+strings.TrimPrefix(cellLabel, lang) == label {
+			return filepath.Join(cell, bib)
+		}
+	}
+	switch table {
+	case "multi":
 		return filepath.Join(algos, algo, "multi", label)
+	case "eco-multi":
+		return filepath.Join(algos, algo, "eco-multi", strings.TrimSuffix(label, "-eco"))
 	}
 	return filepath.Join(algos, algo, table, lang)
 }
+
+// tables are the table directories, in the order of Programs; their index sorts them.
+var tables = []string{"single", "multi", "opt", "eco-single", "eco-multi"}
 
 // Program is a program of the benchmarks and the libraries outside its standard library.
 type Program struct {
@@ -231,7 +261,29 @@ type Program struct {
 	Note                     string
 }
 
-// Programs lists every program of algos (ALGO/single/LANG, ALGO/multi/LABEL, ALGO/opt/LANG), by
+// libraryDirs lists the subfolders of d when it holds no file of its own (hidden entries aside):
+// the programs of a cell with several libraries. Otherwise nil: d is a program.
+func libraryDirs(d string) []string {
+	entries, err := os.ReadDir(d)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		switch {
+		case strings.HasPrefix(e.Name(), "."):
+		case !e.IsDir():
+			return nil
+		default:
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// Programs lists every program of algos (ALGO/single/LANG, ALGO/multi/LABEL, ALGO/opt/LANG,
+// ALGO/eco-single/LANG, ALGO/eco-multi/DIR; a cell with several libraries has instead a program
+// per subfolder LANG/BIB/, label LANG-BIB-<table>, as in SPEC.md §3), by
 // algorithm, table and label, with its libraries. A library missing from Libs is an error.
 func Programs(algos string) ([]Program, error) {
 	dirs, err := filepath.Glob(filepath.Join(algos, "*", "*", "*"))
@@ -241,30 +293,41 @@ func Programs(algos string) ([]Program, error) {
 	var out []Program
 	for _, d := range dirs {
 		table := filepath.Base(filepath.Dir(d))
-		if fi, err := os.Stat(d); err != nil || !fi.IsDir() || (table != "single" && table != "multi" && table != "opt") {
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() || !slices.Contains(tables, table) {
 			continue
 		}
 		name := filepath.Base(d)
 		lang, _, _ := strings.Cut(name, "-")
 		label := name
-		if table != "multi" {
+		switch table {
+		case "eco-multi":
+			label = name + "-eco"
+		case "single", "opt", "eco-single":
 			label = lang + "-" + table
 		}
-		note, err := Note(d, lang)
-		if err != nil {
-			return nil, err
+		algo := filepath.Base(filepath.Dir(filepath.Dir(d)))
+		progs := [][2]string{{d, label}}
+		if bibs := libraryDirs(d); bibs != nil {
+			progs = nil
+			for _, bib := range bibs {
+				progs = append(progs, [2]string{filepath.Join(d, bib), lang + "-" + bib + strings.TrimPrefix(label, lang)})
+			}
 		}
-		out = append(out, Program{Algo: filepath.Base(filepath.Dir(filepath.Dir(d))), Table: table, Label: label,
-			Lang: lang, Libs: Found(d, lang), Note: note})
+		for _, p := range progs {
+			note, err := Note(p[0], lang)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, Program{Algo: algo, Table: table, Label: p[1], Lang: lang, Libs: Found(p[0], lang), Note: note})
+		}
 	}
-	order := map[string]int{"single": 0, "multi": 1, "opt": 2}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.Algo != b.Algo {
 			return a.Algo < b.Algo
 		}
 		if a.Table != b.Table {
-			return order[a.Table] < order[b.Table]
+			return slices.Index(tables, a.Table) < slices.Index(tables, b.Table)
 		}
 		return a.Label < b.Label
 	})

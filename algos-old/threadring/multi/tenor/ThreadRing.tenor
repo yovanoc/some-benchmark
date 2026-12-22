@@ -1,0 +1,55 @@
+import tenor.math.Numbers;
+import tenor.util.concurrent.BlockingQueue;
+
+/**
+ * Thread ring (21P, lot 2): 503 virtual threads linked in a ring by bounded queues pass a token n times; the
+ * thread that receives 0 is written. Every hop suspends one thread and wakes the next.
+ */
+final class Link implements Runnable {
+    private final int32 id;
+    private final BlockingQueue<int32> in;
+    private final BlockingQueue<int32> out;
+    private final BlockingQueue<int32> done;
+
+    Link(int32 id, BlockingQueue<int32> in, BlockingQueue<int32> out, BlockingQueue<int32> done) {
+        this.id = id;
+        this.in = in;
+        this.out = out;
+        this.done = done;
+    }
+
+    public void run() {
+        try {
+            for (;;) {
+                int32 token = in.take();
+                if (token == 0) {
+                    done.put(id);
+                    return;
+                }
+                out.put(token - 1);
+            }
+        } catch (Exception e) {
+            return;
+        }
+    }
+}
+
+public class ThreadRing {
+    static final int32 RING = 503;
+
+    public static void main(String[] args) throws Exception {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 5000000;
+        BlockingQueue<int32>[] queues = new BlockingQueue<int32>[RING];
+        for (int32 i = 0; i < RING; i = i + 1) {
+            queues[i] = new BlockingQueue<int32>(1, 2);
+        }
+        BlockingQueue<int32> done = new BlockingQueue<int32>(1, 2);
+        for (int32 i = 0; i < RING; i = i + 1) {
+            VirtualThread t = new VirtualThread(new Link(i + 1, queues[i], queues[(i + 1) % RING], done));
+            t.setDaemon(true);   // the ring is abandoned once the winner is known
+            t.start();
+        }
+        queues[0].put(n);
+        System.out.println(done.take());
+    }
+}

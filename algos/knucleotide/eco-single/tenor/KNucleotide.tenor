@@ -1,0 +1,167 @@
+// k-nucleotide, écosystème eco-single (SPEC.md, annex A.7), one thread: the sequence THREE is read
+// from standard input, each letter converted once to a code 0-3. For each length k, the key of
+// every k-mer is recomputed at each position by a loop of k (key * 4 + code, 64 bits) and counted
+// in the standard hash table of the language, tenor.util.HashMap<int64, int32> with the standard
+// equality and hash of int64 (Equalities.forInt64), one Map.merge per position. Prints the
+// frequencies of the 1-mers and 2-mers, rounded from their exact binary value (BigDecimal.fromExact,
+// SPEC.md §4.7), then for each of 5 motifs its count and the number of keys of its table.
+
+import tenor.io.IOException;
+import tenor.math.BigDecimal;
+import tenor.math.RoundingMode;
+import tenor.util.Arrays;
+import tenor.util.BiFunction;
+import tenor.util.Comparator;
+import tenor.util.Equalities;
+import tenor.util.HashMap;
+import tenor.util.Map;
+import tenor.util.MapEntry;
+
+public class KNucleotide {
+    static final class Entry {
+        final uint64 key;
+        final uint32 count;
+
+        Entry(uint64 key, uint32 count) {
+            this.key = key;
+            this.count = count;
+        }
+    }
+
+    /** Decreasing count, then increasing key (alphabetical order). */
+    static final class ByCount implements Comparator<Entry> {
+        public int32 compare(Entry a, Entry b) {
+            if (a.count != b.count) {
+                return a.count > b.count ? -1 : 1;
+            }
+            return a.key < b.key ? -1 : (a.key > b.key ? 1 : 0);
+        }
+    }
+
+    static uint8 code(uint8 c) {
+        if (c == 65 or c == 97) {
+            return 0;
+        }
+        if (c == 67 or c == 99) {
+            return 1;
+        }
+        if (c == 71 or c == 103) {
+            return 2;
+        }
+        if (c == 84 or c == 116) {
+            return 3;
+        }
+        throw new IllegalArgumentException("not a nucleotide: " + c);
+    }
+
+
+    /** Adds the counts of an entry: one lookup per position (Map.merge). */
+    static final class Sum implements BiFunction<int32, int32, int32> {
+        public int32 apply(int32 current, int32 added) {
+            return current + added;
+        }
+    }
+
+    static Map<int64, int32> newTable() {
+        return new HashMap<int64, int32>(Equalities.forInt64());
+    }
+
+    static void count(uint8[] seq, int32 k, uint64 first, uint64 last, Map<int64, int32> table) {
+        Sum sum = new Sum();
+        for (uint64 i = first; i < last; i = i + 1) {
+            int64 key = 0;
+            for (uint64 j = i; j < i + (uint64) k; j = j + 1) {
+                key = key * 4 + (int64) seq[j];
+            }
+            table.merge(key, 1, sum);
+        }
+    }
+
+    static uint64 positions(uint8[] seq, int32 k) {
+        return seq.length + 1 > (uint64) k ? seq.length - (uint64) k + 1 : 0;
+    }
+
+    // x with 3 decimals, rounded half to even from its exact binary value (SPEC.md §4.7).
+    static String format3(fp64 x) {
+        return BigDecimal.fromExact(x).setScale(3, RoundingMode.HALF_EVEN).toPlainString();
+    }
+
+
+    static void frequencies(StringBuilder out, Map<int64, int32> table, uint64 total, int32 k) {
+        Entry[] entries = new Entry[(uint64) table.size()];
+        uint64 n = 0;
+        for (MapEntry<int64, int32> e : table.entriesView()) {
+            entries[n] = new Entry((uint64) e.getKey(), (uint32) e.getValue());
+            n = n + 1;
+        }
+        Arrays.sort(entries, new ByCount());
+        String letters = "ACGT";
+        for (Entry e : entries) {
+            for (int32 j = 0; j < k; j = j + 1) {
+                out.append(letters.charAt((uint64) ((e.key >> (2 * (k - 1 - j))) & 3)));
+            }
+            out.append(' ').append(format3((100.0 * (fp64) e.count) / (fp64) total)).append('\n');
+        }
+        out.append('\n');
+    }
+
+    static void occurrences(StringBuilder out, Map<int64, int32> table, String motif) {
+        uint8[] m = motif.toUtf8();
+        int64 key = 0;
+        for (uint64 j = 0; j < m.length; j = j + 1) {
+            key = key * 4 + (int64) code(m[j]);
+        }
+        out.append(table.getOrDefault(key, 0)).append('\t').append(motif).append('\t').append(table.size()).append('\n');
+    }
+
+    /** The lines after the one that starts with ">THREE", up to the next '>' line, as codes 0-3. */
+    static uint8[] readSequence() throws IOException {
+        uint8[] input = System.in.readAllBytes();
+        uint8[] three = ">THREE".toUtf8();
+        uint8[] seq = new uint8[input.length];
+        uint64 len = 0;
+        boolean inside = false;
+        uint64 start = 0;
+        while (start < input.length) {
+            uint64 end = start;
+            while (end < input.length and input[end] != 10) {
+                end = end + 1;
+            }
+            if (input[start] == 62) {
+                if (inside) {
+                    break;
+                }
+                inside = end - start >= three.length;
+                for (uint64 i = 0; inside and i < three.length; i = i + 1) {
+                    inside = input[start + i] == three[i];
+                }
+            } else if (inside) {
+                for (uint64 i = start; i < end; i = i + 1) {
+                    seq[len] = code(input[i]);
+                    len = len + 1;
+                }
+            }
+            start = end + 1;
+        }
+        return Arrays.copyOf(seq, len);
+    }
+
+    static Map<int64, int32> tableOf(uint8[] seq, int32 k) {
+        Map<int64, int32> table = newTable();
+        count(seq, k, 0, positions(seq, k), table);
+        return table;
+    }
+
+    public static void main(String[] args) throws IOException {
+        uint8[] seq = readSequence();
+        StringBuilder out = new StringBuilder();
+        frequencies(out, tableOf(seq, 1), positions(seq, 1), 1);
+        frequencies(out, tableOf(seq, 2), positions(seq, 2), 2);
+        String[] motifs = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"];
+        for (String motif : motifs) {
+            occurrences(out, tableOf(seq, (int32) motif.length()), motif);
+        }
+        System.out.print(out.toString());
+        System.out.flush();
+    }
+}

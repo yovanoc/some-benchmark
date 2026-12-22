@@ -8,4 +8,8 @@ func TestCCommand(t *testing.T) {
 	if got := CCommand(line, "/r", "/r/a.c", "/r/a"); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}
+	if got, want := CCommand("clang -ffp-contract=fast -ffp-contract=off {src} -o {exe} -lm", "/r", "/r/a.c", "/r/a"),
+		"clang -O3 -ffp-contract=off /r/a.c -o /r/a -lm"; got != want {
+		t.Errorf("\n got %s\nwant %s", got, want)
+	}
 }

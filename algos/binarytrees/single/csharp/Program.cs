@@ -1,8 +1,9 @@
-// binary-trees, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-// each node a .NET object (default garbage collector settings of the build), each tree dropped
-// as soon as it is checked; no pool and no arena.
-
-using System.Text;
+// binarytrees, single table (SPEC.md, annex A.2), on one thread. Perfect binary trees whose nodes
+// hold their two children and nothing else, one .NET object per node (new Node(), the default
+// garbage collector settings of the build), the node allocated before its children, left then
+// right. Check counts the nodes recursively; each tree is dropped (its last reference ends) as soon
+// as it is checked. A stretch tree of depth maxD + 1, then a long-lived tree of depth maxD kept to
+// the end, then 2^(maxD - d + minD) trees of each depth d = minD, minD + 2, ..., maxD.
 
 public static class Program
 {
@@ -11,14 +12,13 @@ public static class Program
         public Node Left, Right;
     }
 
-    // The node is allocated before its children (left, then right), in the order of the C program.
-    static Node BottomUp(int depth)
+    static Node Make(int d)
     {
         var n = new Node();
-        if (depth > 0)
+        if (d > 0)
         {
-            n.Left = BottomUp(depth - 1);
-            n.Right = BottomUp(depth - 1);
+            n.Left = Make(d - 1);
+            n.Right = Make(d - 1);
         }
         return n;
     }
@@ -31,17 +31,20 @@ public static class Program
         int minDepth = 4;
         int maxDepth = Math.Max(minDepth + 2, n);
         int stretch = maxDepth + 1;
-        var output = new StringBuilder();
-        output.Append($"stretch tree of depth {stretch}\t check: {Check(BottomUp(stretch))}\n");
-        var longLived = BottomUp(maxDepth);
+
+        Console.Write($"stretch tree of depth {stretch}\t check: {Check(Make(stretch))}\n");
+
+        var longLived = Make(maxDepth);
         for (int d = minDepth; d <= maxDepth; d += 2)
         {
-            long iterations = 1L << (maxDepth - d + minDepth);
+            long it = 1L << (maxDepth - d + minDepth);
             long c = 0;
-            for (long i = 0; i < iterations; i++) c += Check(BottomUp(d));
-            output.Append($"{iterations}\t trees of depth {d}\t check: {c}\n");
+            for (long i = 0; i < it; i++)
+            {
+                c += Check(Make(d));
+            }
+            Console.Write($"{it}\t trees of depth {d}\t check: {c}\n");
         }
-        output.Append($"long lived tree of depth {maxDepth}\t check: {Check(longLived)}\n");
-        Console.Out.Write(output.ToString());
+        Console.Write($"long lived tree of depth {maxDepth}\t check: {Check(longLived)}\n");
     }
 }

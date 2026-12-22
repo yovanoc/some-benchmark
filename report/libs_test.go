@@ -12,8 +12,8 @@ func TestLibsTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`(?m)^algo\s+tableau\s+programme\s+bibliothèques$`,
-		`(?m)^bignums\s+single\s+rust-single\s+num-bigint, \(num-traits\)$`,
-		`(?m)^threadring\s+multi\s+zig\s+uv$`, `(?m)^knucleotide\s+opt\s+c-opt\s+khash$`} {
+		`(?m)^bignums\s+eco-single\s+rust-eco-single\s+num-bigint, \(num-traits\)$`,
+		`(?m)^threadring\s+eco-multi\s+rust-eco\s+tokio$`, `(?m)^zstd\s+eco-single\s+java-eco-single\s+zstd-jni$`} {
 		if !regexp.MustCompile(want).Match(out.Bytes()) {
 			t.Errorf("no line %s in\n%s", want, out.String())
 		}

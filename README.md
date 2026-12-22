@@ -2,36 +2,20 @@
 
 Les algorithmes sont rangés dans `algos/`. Chaque dossier d'algorithme (`algos/fasta/`,
 `algos/nbody/`, …) contient un programme par langage (Tenor, C, Rust, Zig, Nim, Go, Java et
-C#) et par tableau. Tous les programmes d'un tableau suivent le même algorithme naïf, décrit
-dans le `README.md` du tableau : le benchmark compare les langages et leurs compilateurs, pas des
-astuces d'implémentation.
+C#) et par tableau. Tous les programmes d'un tableau suivent le même algorithme, spécifié dans
+`SPEC.md`.
 
-**Bibliothèques.** Chaque programme utilise la bibliothèque standard de son langage. Ce qu'elle
-ne fournit pas (grands entiers, JSON, expressions régulières, zstd, tâches légères…) vient de la
-bibliothèque de référence de son écosystème, la plus utilisée pour cet usage (GMP, serde_json,
-tokio…), marquée † dans le rapport (note déduite des fichiers de compilation, voir Rapport). S'il n'en existe pas de reconnue, le
-programme utilise ce que la bibliothèque standard fournit (des threads système à la place de
-tâches légères, par exemple) et la note le dit. Une bibliothèque écrite dans le programme (table
-de hachage, ordonnanceur, allocateur) n'est jamais une alternative.
+## Spécification
 
-```
-algos/mandelbrot/
-├── args.txt, expected.bin   arguments et sortie attendue de make check
-├── single/                  tableau single : l'algorithme naïf de single/README.md,
-│   ├── README.md            un programme par langage, sans astuce
-│   ├── c/main.c             → label c-single
-│   ├── rust/                → rust-single (crate Cargo)
-│   └── tenor/ …             → tenor-single
-├── multi/                   tableau multi : l'algorithme naïf multi-thread de multi/README.md
-│   ├── README.md            (threads standard créés puis attendus, blocs contigus statiques)
-│   ├── c/main.c             → label c
-│   ├── rust/                → rust
-│   └── tenor/ …             → tenor
-└── bin/                     généré par make build (binaires, résultats)
-```
+Le modèle du benchmark (les cinq tableaux, les règles du langage pur et de l'écosystème, la
+compilation, la vérification, la mesure, le classement) et la spécification de chaque algorithme
+et de chaque tableau sont dans [`SPEC.md`](SPEC.md), qui fait foi. Ce README n'est que le mode
+d'emploi des commandes.
 
-Le `Makefile` et le programme Go de `bench/` les compilent toutes avec les mêmes options d'optimisation (voir « Options de compilation »), vérifient
-leur sortie et les mesurent avec hyperfine. `make report` rassemble les résultats dans une page HTML autonome.
+| | single (1 thread) | multi (threads) | opt |
+|---|---|---|---|
+| **Langage pur** | `single/` → `LANG-single` | `multi/` → `LANG` | `opt/` → `LANG-opt` |
+| **Écosystème** | `eco-single/` → `LANG-eco-single` | `eco-multi/` → `LANG-eco` | — |
 
 ## Démarrage rapide
 
@@ -71,8 +55,8 @@ site du projet, sans recompilation. Les versions, URL et empreintes sont épingl
 | `javac` / `java` | Java | OpenJDK 27.0.1.1 | jdk.java.net |
 | `mvn` | dépendances Java | Maven 3.10.3 | archive.apache.org |
 | `dotnet` | C# | .NET 11 (SDK 11.0.101) | builds.dotnet.microsoft.com |
-| `hyperfine` | mesures (`make bench`) | 2.0.0 | release GitHub `sharkdp/hyperfine` |
-| `libuv` | C et Zig de threadring et virtualthreads | 1.53.0 | nixpkgs |
+| `hyperfine` | mesures à la main ; `make bench` ne l'utilise plus (SPEC §9.1) | 2.0.0 | release GitHub `sharkdp/hyperfine` |
+| GMP, libzstd, json-glib, Jansson, json-c, uthash | bibliothèques des programmes C de l'écosystème (§6.4 de `SPEC.md`) | celle de nixpkgs (`make versions`) | nixpkgs |
 | `taskset` (util-linux), `lscpu` | épinglage des threads (`BENCH_CPU`) | | système |
 
 Versions relevées le 14 décembre 2026. Pour la version exacte d'une mesure, `make versions`
@@ -161,14 +145,14 @@ Les cibles du `Makefile` appellent le programme Go de `bench/`, compilé une foi
 | Paquet | Rôle |
 |---|---|
 | `bench/main.go`, `config.go` | commande (`build`, `check`, `check-quick`, `check-size`, `bench`, `verify`, `versions`, `calibrate`, `foreign`, `list`) et variables d'environnement |
-| `bench/check.go`, `measure.go`, `calibrate.go`, `foreign.go` | vérification des sorties, mesure avec hyperfine, calibrage des tailles, profils `perf` |
+| `bench/check.go`, `measure.go`, `calibrate.go`, `foreign.go` | vérification des sorties, mesure en manches (`rounds.go`), description de la machine (`machine.go`), calibrage des tailles, profils `perf` |
 | `bench/internal/build` | compilation de chaque langage |
 | `bench/internal/suite` | algorithmes, programmes, labels, `bench-sizes.txt` |
 | `bench/internal/proc` | lancement des programmes (limite de temps, épinglage des CPU) |
 | `bench/internal/foreign` | part du temps CPU dans les bibliothèques d'autres langages |
 
 `make test-bench` lance `go vet` et `go test` de `bench/` : vérification des sorties, mesure (avec
-un faux hyperfine), calibrage et compilation, sur un dépôt temporaire.
+manches, ordre, remplissage, sortie fausse en cours de mesure, contrôle à n/2), calibrage et compilation, sur un dépôt temporaire.
 
 ## Vérifier les sorties
 
@@ -186,7 +170,7 @@ Il lance chaque programme une fois sur la taille de chaque tableau (`bench-sizes
 SHA-256 de sa sortie à la référence de `ALGO/expected-sha256.txt` (une ligne par taille). Quand une
 taille n'a pas encore de référence, celle sur laquelle s'accordent le plus de programmes (au moins
 deux, sans égalité) est enregistrée ; si les programmes ne s'accordent pas, il faut l'écrire à la
-main. `make bench` fait le même contrôle pendant l'essai qui précède Hyperfine, sans exécution en
+main. `make bench` fait le même contrôle pendant l'essai qui précède les manches, sans exécution en
 plus : un programme en échec ou trop lent n’est pas mesuré : il est affiché « Échec » ou « > 10 s » dans le rapport, compte pour `MAX_TIME` dans le score et met son langage dernier de la ligne, et le SHA-256 vérifié est
 enregistré avec les résultats (« sortie vérifiée » dans le rapport). `BENCH_EXPECTED` remplace la
 référence par un fichier de sortie complet, et `make check-size ALGO=x SIZE=y EXPECTED=fichier` compare à
@@ -200,46 +184,70 @@ make bench-native ALGO=fasta                 # seulement tenor, c, rust, zig, ni
 make bench ALGO=fasta LANGS='tenor rust'     # seulement ces langages
 make bench ALGO=fasta FILTER='^(tenor|rust-7)$'
 make bench ALGO=fasta ARGS=10000000          # autre taille
-make bench ALGO=fasta HYPERFINE_OPTS='--runs 20'
+make bench ALGO=fasta BENCH_RUNS=50         # plus de manches (6 au moins)
 ```
 
-**Seul ce qui a changé est refait.** Un programme n'est recompilé que si ses fichiers, la
+**Seul ce qui a changé est recompilé.** Un programme n'est recompilé que si ses fichiers, la
 version de sa toolchain ou les règles de compilation de `bench/` ont changé (empreinte dans
-`ALGO/bin/LABEL.fp`). Un tableau n'est remesuré que si l'un de ses programmes, sa taille, sa
-sortie de référence ou les réglages de la mesure (`BENCH_CPU`, `MAX_TIME`, options d'hyperfine,
-`SMOKE`…) ont changé (empreinte dans `results-*.fp`) : toute la ligne est alors remesurée, pour que
-ses programmes restent comparables entre eux. `make foreign` ne reprofile de même que les
-programmes changés (`foreign-fp.json`). `FORCE=1` refait tout. Dans `make bench-all`, la
+`ALGO/bin/LABEL.fp`). La mesure, elle, est toujours refaite : `make bench ALGO=x` efface d'abord les
+résultats de x (avec `TABLE=`, ceux de ce tableau seulement) et `make bench-all` tout `results/`,
+pour qu'aucun ancien résultat, d'un programme ou d'un tableau supprimé, ne reste dans le rapport.
+`make foreign` ne reprofile que les programmes changés (`foreign-fp.json` : binaire, commande,
+charge, réglages, règles de classification ; pas MAX_TIME, qui varie à chaque bench) ; ces profils
+(`foreign.json`, `foreign-fp.json`) survivent à l'effacement des résultats par `make bench` et
+`make bench-all`, et ceux des programmes retirés de `algos/` en sont ôtés. `FORCE=1` recompile et
+reprofile tout. Dans `make bench-all`, la
 vérification des sorties se limite à `args.txt` (`bench check-quick`) : la mesure vérifie déjà
 chaque sortie aux tailles du bench, pendant l'essai.
 
-Pour le bench le plus rapide possible, `make bench-all SMOKE=1` : hyperfine lance chaque programme
-une seule fois, sans échauffement. Tout le reste est identique (vérification des sorties,
+Pour le bench le plus rapide possible, `make bench-all SMOKE=1` : une seule manche, chaque programme
+lancé une fois, sans échauffement. Tout le reste est identique (vérification des sorties,
 `foreign`, mêmes fichiers de résultats, `report.html`). Les temps donnent une tendance des
 rapidités et permettent de vérifier le rapport, mais une seule exécution est plus bruitée que les
-5 d'un bench normal.
+6 manches d'un bench normal.
 
-Chaque algorithme est mesuré en **deux tableaux** :
+Chaque algorithme est mesuré dans ceux des **cinq tableaux** (voir « Les cinq tableaux ») dont il
+a des programmes, dans cet ordre :
 
 - **multi** : les programmes de `multi/`, multi-thread, qui suivent tous le même algorithme
-  naïf (décrit dans `multi/README.md`) ;
+  naïf (décrit dans `SPEC.md`, annexe A) ;
 - **single** : les programmes de `single/`, mono-thread, qui suivent tous le même algorithme
-  naïf (décrit dans `single/README.md`), à une taille plus petite pour qu'ils restent sous `MAX_TIME`.
+  naïf (décrit dans `SPEC.md`, annexe A), à une taille plus petite pour qu'ils restent sous `MAX_TIME` ;
+- **opt** : les programmes de `opt/`, à la taille du multi (du single sans tableau multi) ;
+- **eco-multi** : les programmes de `eco-multi/`, à la taille du multi ;
+- **eco-single** : les programmes de `eco-single/`, à la taille du single.
 
-Les tailles sont dans `bench-sizes.txt` (`algo | taille multi | taille single | tableau`).
-`-` veut dire pas de tableau single, `none` aucun argument. `all` dans la dernière colonne fait
-un seul tableau pour tous les programmes (algorithmes mono-thread par nature ou de
-concurrence) ; sinon elle est vide.
+Les tailles sont dans `bench-sizes.txt` (`algo | taille multi | taille single | tableau | taille opt`).
+`-` veut dire pas de tableau, `none` aucun argument. `all` dans la colonne tableau fait
+un seul tableau pour tous les programmes du langage pur (algorithmes mono-thread par nature ou de
+concurrence), et de même un seul tableau eco-multi pour ceux de l'écosystème ; sinon elle est
+vide. Les tableaux de l'écosystème n'ont pas de colonne : ils reprennent les tailles multi et
+single.
 
 Avant les mesures, chaque programme est lancé une fois (l'essai) : ceux qui échouent, dont la
 sortie diffère de la référence ou qui dépassent `MAX_TIME` (10 s par défaut) sont écartés du
-tableau et listés comme « left out ». Ensuite, hyperfine fait les mesures (5 par défaut,
-`HYPERFINE_OPTS` pour changer), sortie vers `/dev/null`, après une exécution d'échauffement.
-Une sélection vide ou sans essai admissible renvoie le code 2. Un contrôle de sortie ou un export Hyperfine en échec ne remplace pas les fichiers archivés du tableau.
+tableau et listés comme « left out ». threadring et virtualthreads sont aussi lancés à n/2, et
+écartés si ce temps dépasse les trois quarts du temps à n (leur sortie se calcule sans le travail).
+Ensuite viennent les manches (SPEC §9.1, `bench/rounds.go`) : une manche d'échauffement non comptée,
+puis `BENCH_RUNS` manches (6 par défaut, et au moins 6 ; la SPEC en demande 10). Une manche lance une fois chaque programme
+admis, dans un ordre tiré au hasard à chaque manche. Chaque exécution est un nouveau processus, sa
+sortie écrite dans un fichier en tmpfs (`/dev/shm`) dont le SHA-256 est vérifié après coup, hors du
+temps mesuré : une seule sortie fausse, un échec ou un dépassement de `MAX_TIME` écarte le programme
+du tableau. L'environnement reçoit une variable `BENCH_PAD` de 0 à 4 096 octets, tirée à chaque
+exécution, et l'ASLR reste active. Le temps réel, les temps utilisateur et système et le pic de RSS
+(`ru_maxrss`) du programme sont relevés à chaque exécution. Le programme est lancé par un lanceur en Zig
+(`bench/internal/proc/launcher/launch.zig`, compilé par zig dans `bench/bin/` au premier bench : statique, sans
+libc, environ 3 Kio), qui le crée par un vrai `fork()` et rapporte son `wait4`. Lancé directement par Go (vfork),
+son `ru_maxrss` serait le maximum de son pic et de celui du banc, environ 8 Mio : on ne peut pas le soustraire, et
+la mémoire des petits programmes serait fausse. Le lanceur n'y laisse que ses propres pages, quelques Kio. La graine du tirage (`BENCH_SEED`
+pour la fixer) et chaque exécution brute (manche, place dans la manche, remplissage) vont dans le
+`.json` des résultats, au format d'un export hyperfine (schéma 2) ; la description de la machine
+(§9.2) dans `.machine`.
+Une sélection vide ou sans essai admissible renvoie le code 2. Une mesure en échec ne remplace pas les fichiers archivés du tableau.
 Ce protocole mesure de **nouveaux processus de bout en bout**, démarrage et sortie inclus,
-avec un essai préalable qui peut déjà réchauffer les caches système. Un échauffement de
-Hyperfine ne conserve ni le JIT ni les données en mémoire d'un processus qui vient de
-s'arrêter. Même `--warmup 0` ne rend pas les caches système froids. Un vrai essai à froid
+avec un essai préalable qui peut déjà réchauffer les caches système. La manche d'échauffement
+ne conserve ni le JIT ni les données en mémoire d'un processus qui vient de
+s'arrêter. Même `SMOKE=1` (sans échauffement) ne rend pas les caches système froids. Un vrai essai à froid
 (caches et état initial explicitement contrôlés) ou un débit en régime établi (plusieurs
 opérations dans un même processus, après stabilisation) constituent des mesures séparées ;
 ne pas les fusionner avec ces résultats.
@@ -253,24 +261,36 @@ indiquer affinité, versions, options, état de départ et exclusions. Le temps 
 le temps écoulé ; le RSS rapporté ne doit pas être interprété comme le pic agrégé d'un arbre
 de processus.
 
-Les résultats vont dans `ALGO/bin/results-multi-cpu8.{md,json}` et
-`results-single-cpu8.{md,json}` (`results-cpu8.*` pour un tableau unique).
+Les résultats vont dans `results/ALGO/results-TABLE-cpuN.{md,json}`, TABLE valant `multi`, `single`,
+`opt`, `eco-multi` ou `eco-single` (`results-cpuN.*` pour le tableau unique `all`). Ce dossier est
+commité avec le code : il garde les derniers résultats, ceux que montre le rapport. Les compilations
+restent dans `ALGO/bin/`, non commité, que `make clean` vide sans toucher à `results/`.
 
 Variables utiles :
 
 | Variable | Effet |
 |---|---|
-| `ARGS` | taille du tableau multi (knucleotide, regexredux, revcomp : taille de l'entrée fasta) |
-| `ARGS_SINGLE` | taille du tableau single |
-| `TABLE=multi` ou `single` | un seul des deux tableaux |
+| `ARGS` | taille des tableaux multi et eco-multi (knucleotide, regexredux, revcomp : taille de l'entrée fasta) |
+| `ARGS_SINGLE` | taille des tableaux single et eco-single |
+| `ARGS_OPT` | taille du tableau opt |
+| `TABLE=multi`, `single`, `opt`, `eco-multi` ou `eco-single` | un seul des cinq tableaux |
 | `MAX_TIME` | limite en secondes du lancement d'essai (10 par défaut) |
 | `LANGS`, `FILTER` | langages, ou expression régulière sur les labels |
-| `HYPERFINE_OPTS` | options passées à hyperfine |
+| `BENCH_RUNS` | nombre de manches (6 par défaut, au moins 6) |
+| `BENCH_SEED` | graine du tirage de l'ordre et du remplissage de l'environnement (par défaut, une nouvelle, archivée) |
 | `JAVA_OPTS` | options de la JVM |
+
+**Démarrage (SPEC §9.3).** `algos/startup/` contient, dans chaque langage, un programme qui ne fait
+rien et sort, en deux copies : `multi/` (mesuré sur `BENCH_CPU` cœurs) et `single/` (sur un seul). Il
+est compilé, vérifié et mesuré comme les autres par `make bench-all`, mais sans `MAX_TIME` relatif à Rust
+(la JVM démarre en quelques dizaines de millisecondes, Rust en une), sans calibration ni profil `perf`.
+Le rapport ne le classe pas : il l'affiche sous chaque tableau en repère, la part fixe de chaque
+temps (runtime, chargement, JIT, sortie), dans la mesure affichée. Les tableaux opt et eco-multi
+reprennent le programme de `multi/`, eco-single celui de `single/`.
 
 ### Nombre de threads : `BENCH_CPU`
 
-Par défaut, `make bench` demande un budget de 8 CPU ; cela ne prouve pas que huit workers
+Par défaut, `make bench` demande un budget de 3 CPU (SPEC §7) ; cela ne prouve pas que trois workers
 travaillent. Sous Linux, avec épinglage actif et `taskset` disponible, la sélection reste dans
 le masque d’affinité autorisé du processus. Elle préfère un CPU logique par cœur puis utilise
 les frères SMT si nécessaire. Si le budget ne tient pas dans le masque, le lanceur s’arrête
@@ -281,7 +301,7 @@ processeurs, et les runtimes reçoivent la même valeur (`OMP_NUM_THREADS`, `RAY
 ```sh
 make bench ALGO=fasta BENCH_CPU=4    # 4 threads sur 4 cœurs, résultats dans *-cpu4.*
 make bench ALGO=fasta BENCH_CPU=     # pas de limite : tous les processeurs
-make bench ALGO=fasta BENCH_PIN=0    # 8 threads, sans épinglage
+make bench ALGO=fasta BENCH_PIN=0    # 3 threads, sans épinglage
 ```
 
 ### Piles des threads virtuels Tenor : `TENOR_VT_STACK_RESERVE`
@@ -314,19 +334,28 @@ la calibration échoue sans changer la ligne de cet algorithme dans `bench-sizes
 calibration utilise toujours tous les processeurs, quel que soit `BENCH_CPU`. À refaire sur une
 autre machine, ou après avoir ajouté un programme beaucoup plus rapide.
 
+Les tableaux opt, eco-multi et eco-single ne sont pas calibrés : ils reprennent les tailles multi
+et single. Seule exception, un algorithme sans programme multi ou single (regexredux, zstd) calibre
+cette taille sur son tableau eco-multi ou eco-single.
+
 ## Rapport
 
 ```sh
-make report                 # résultats de BENCH_CPU=8 (le défaut)
+make report                 # résultats de BENCH_CPU=3 (le défaut)
 make report BENCH_CPU=4     # résultats d'un bench lancé avec BENCH_CPU=4
 ```
 
 Écrit `report.html` : une ligne par algorithme, une colonne par langage, chaque cellule montrant
-le meilleur programme du langage, coloré selon son rang (1er, 2e, 3e, dernier). Le score d'un
-langage est la moyenne géométrique, sur les benchmarks, de son temps divisé par le
-meilleur temps du benchmark (×1 = toujours premier) : chaque benchmark pèse autant quelle que soit
-sa durée. Un programme écarté (plus de `MAX_TIME`, enregistré avec les résultats) compte pour `MAX_TIME`, le score est alors un minimum (≥). La page permet
-de passer du tableau multi au tableau single, et du temps réel au temps CPU ou à la mémoire ;
+la médiane du programme du langage (en écosystème, la moyenne géométrique de ses bibliothèques, détaillée au survol),
+colorée selon son rang au temps réel (1er, 2e, 3e, dernier ; « ex aequo », précisé au survol : écart sous 3 % ou intervalle
+de confiance du rapport contenant 1). Le temps CPU et la mémoire sont publiés sans classement. Le
+score d'un langage est la moyenne géométrique, sur les benchmarks, de son temps divisé par celui
+du programme Rust du tableau (×1 = la référence), avec son intervalle de confiance à 95 % par
+bootstrap des manches (SPEC §10) : chaque benchmark pèse autant quelle que soit sa durée. Un programme écarté (plus de `MAX_TIME`, enregistré avec les résultats) compte pour `MAX_TIME`, le score est alors un minimum (≥). La page présente
+deux catégories, **langage pur** (tableaux multi, single et opt) et **écosystème** (eco-multi et
+eco-single) ; chaque tableau a son propre classement et son propre score, et un programme d'une
+catégorie ne compte jamais dans le score de l'autre. Elle permet de passer d'une catégorie et
+d'un tableau à l'autre, et du temps réel au temps CPU ou à la mémoire ;
 cliquer une ligne affiche tous ses programmes. Le fichier est autonome (CSS, script et données
 intégrés, aucune ressource externe) : il peut être envoyé ou ouvert hors ligne. Il est produit
 par le programme Go de `report/` (`go -C report run . BENCH_CPU`), qui intègre le modèle
@@ -355,6 +384,17 @@ qui manque à la bibliothèque standard. `make test-report` le vérifie sur tous
 tableau et programme, avec leurs bibliothèques ; une bibliothèque entre parenthèses accompagne une
 autre et n'a pas de note à elle (`num-traits` avec `num-bigint`).
 
+**Contrôle du tableau opt (SPEC §5.4, « Jamais plus lent »).** Le tableau opt mesure aussi, comme
+témoins, les programmes single et multi de chaque langage qui a un programme opt (même si `FILTER` ne
+garde que les opt), dans les mêmes manches et à la taille opt. Pour chaque programme opt, `bench` prend le
+témoin le plus rapide de son langage et calcule le rapport des médianes, avec son intervalle de
+confiance à 95 % par bootstrap (manches tirées avec remise, appariées). Le programme est conforme si le
+rapport est au plus 0,97 et l'intervalle entièrement sous 1. Le verdict est dans
+`results-opt-*.md` (tableau « Contrôle ») et `results-opt-*.json` (`metadata.opt_check`). Exception :
+`opt-copies.txt` (`algo label: raison`) liste les programmes opt qui recopient leur single ou multi parce
+qu'aucune famille ne gagne 3 % (`JOURNAL.md`). Le rapport montre les témoins dans le détail de la ligne,
+marqués « témoin, non classé », et met hors classement un programme opt non conforme, avec la raison.
+
 **Programmes hors classement.** `report-exclude.txt`, au même format (`algo label: raison`), retire
 un programme du classement de sa ligne : il ne peut plus être la cellule de son langage, mais reste
 dans le détail de la ligne, marqué « hors classement » avec la raison en infobulle. Y sont les
@@ -366,7 +406,7 @@ sont portables et restent classés.
 
 **Part des bibliothèques d'autres langages.** `make foreign` (`bench foreign`, paquet
 `bench/internal/foreign`) profile chaque programme avec `perf`, aux tailles, threads et épinglage du bench, et
-écrit dans `ALGO/bin/foreign.json` la part de son temps CPU (tous threads et processus fils) passée
+écrit dans `results/ALGO/foreign.json` la part de son temps CPU (tous threads et processus fils) passée
 dans des bibliothèques écrites dans un autre langage : bibliothèques dynamiques (libc, libgmp,
 libzstd…) ou liées en statique (reconnues à leurs symboles, ou à leurs messages dans un binaire
 sans symboles). Le runtime du langage (JVM et code JIT, CLR, runtime Go)
@@ -381,7 +421,7 @@ classement tout programme au-delà de 50 %. `perf` est nécessaire (`perf_event_
 (celles de la plupart de ses programmes, puis celles de certains seulement) et l'environnement
 d'exécution donné par `make bench` (`BENCH_CPU`, `OMP_NUM_THREADS`, `GOMAXPROCS`,
 `TENOR_VT_STACK_RESERVE`, épinglage…). Elles viennent des fichiers `bin/LABEL.cmd` (commande de
-compilation, écrite par `make build`) et `bin/results*.env` (écrit par `make bench`). Dans le
+compilation, écrite par `make build`) et `results/ALGO/results*.env` (écrit par `make bench`). Dans le
 détail d'une ligne, chaque programme a un bouton « Code » vers sa source
 sur le dépôt distant `origin` : au commit (ou à la branche) courant pour les derniers résultats,
 au tag choisi pour une ancienne version.
@@ -415,9 +455,9 @@ Il suffit de créer le dossier du programme, `make build ALGO=x` le prend en com
 mot du nom donne le langage, le reste la variante :
 
 - **dans `algos/x/multi/`** : un dossier par langage (`c/`, `rust/`, …) → label = nom du
-  langage. Le programme doit suivre exactement l'algorithme de `algos/x/multi/README.md` ;
+  langage. Le programme doit suivre exactement l'algorithme de sa section dans `SPEC.md` (annexe A) ;
 - **dans `algos/x/single/`** : un dossier par langage (`c/`, `rust/`, …) → label `langage-single`.
-  Le programme doit suivre exactement l'algorithme de `algos/x/single/README.md`.
+  Le programme doit suivre exactement l'algorithme de sa section dans `SPEC.md` (annexe A).
 
 Le dossier contient le programme : les fichiers `.tenor` pour Tenor, un crate Cargo pour Rust,
 un seul fichier source pour les autres langages (`main.c`, `main.zig`, `main.nim`, `main.go`,
@@ -426,3 +466,13 @@ d'optimisation : `-O3` est ajouté), `libs` (Zig), `nimflags`, `require` (Go), `
 
 Un programme multi-thread doit lire `BENCH_CPU` pour son nombre de threads. Les algorithmes
 marqués `all` dans `bench-sizes.txt` n'ont qu'un tableau, qui contient tout `multi/`. Pensez ensuite à `make check ALGO=x`.
+
+**Remplacer un programme en place (SPEC §10, point 2).** Un programme proposé pour remplacer celui de
+son langage est mis à côté, avec une variante (`algos/x/multi/rust-2/`, label `rust-2`), puis départagé
+par `make duel ALGO=x HELD=rust CANDIDATE=rust-2`. Les deux programmes, seuls, sont mesurés sur une série de
+manches à part, avec le protocole du §9.1 et à la taille de leur tableau. Le candidat ne gagne que s'il est
+plus rapide d'au moins 3 %, avec un intervalle de confiance à 95 % du rapport entièrement sous 1 ; sinon,
+égalité ou défaite, le programme en place reste. Le verdict s'affiche et va dans
+`algos/x/bin/duel-HELD-CANDIDATE.md`. Le gagnant prend la place du programme en place, le perdant est
+retiré, puis `make bench ALGO=x TABLE=…` remesure le tableau : choisir et publier sur les mêmes manches
+avantagerait le programme qui a eu de la chance.

@@ -1,35 +1,44 @@
-// Virtual threads benchmark, Go version: goroutines.
-// n goroutines each yield 10 times, sleep 1 ms, then add their index to a sum; main waits for all.
+// virtualthreads, multi table (SPEC.md, annex A.15), with goroutines: main starts n goroutines
+// (go task(i)), all alive together; goroutine i waits until a closed latch opens, a receive on a
+// channel that main closes with close, then adds i to a shared atomic sum. Once the n goroutines
+// are started, main closes the channel, waits for the n goroutines with a sync.WaitGroup and
+// prints the sum. Default runtime: the scheduler takes its number of threads from GOMAXPROCS, set
+// by the bench from BENCH_CPU; the program does not read BENCH_CPU.
 package main
 
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
+var (
+	latch = make(chan struct{})
+	sum   atomic.Int64
+	wg    sync.WaitGroup
+)
+
+func task(i int) {
+	<-latch
+	sum.Add(int64(i))
+	wg.Done()
+}
+
 func main() {
-	n := 100000
+	n := 1000000
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
-	var sum int64
-	var wg sync.WaitGroup
 	wg.Add(n)
-	for i := 0; i < n; i++ {
-		go func(i int64) {
-			for k := 0; k < 10; k++ {
-				runtime.Gosched()
-			}
-			time.Sleep(time.Millisecond)
-			atomic.AddInt64(&sum, i)
-			wg.Done()
-		}(int64(i))
+	for i := range n {
+		go task(i)
 	}
+	close(latch)
 	wg.Wait()
-	fmt.Printf("virtual threads: %d, sum: %d\n", n, sum)
+	fmt.Printf("virtual threads: %d, sum: %d\n", n, sum.Load())
 }

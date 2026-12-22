@@ -1,0 +1,62 @@
+// threadring, écosystème eco-multi (SPEC.md, annex A.14), the lightweight tasks and channels of the
+// standard library (the same as the multi table's, the only ones Tenor has):
+// 503 virtual threads (VirtualThread), numbered 1 to 503, linked in a ring by 503 BlockingQueue of
+// capacity 1. Thread i takes from queue i and puts token - 1 into queue i + 1, the last one into
+// the first queue; the thread that takes 0 signals its number on a queue of capacity 1 and ends.
+// main puts n into the first queue and prints the signaled number. Default runtime configuration:
+// the program does not read BENCH_CPU; the table is measured on one core.
+
+import tenor.math.Numbers;
+import tenor.util.concurrent.BlockingQueue;
+import tenor.util.concurrent.QueueClosedException;
+
+public class ThreadRing {
+    static final int32 RING = 503;
+
+    /** Task id: takes the token from its input, passes token - 1 to its output, signals id on 0. */
+    static final class Link implements Runnable {
+        final int32 id;
+        final BlockingQueue<int32> input;
+        final BlockingQueue<int32> output;
+        final BlockingQueue<int32> done;
+
+        Link(int32 id, BlockingQueue<int32> input, BlockingQueue<int32> output, BlockingQueue<int32> done) {
+            this.id = id;
+            this.input = input;
+            this.output = output;
+            this.done = done;
+        }
+
+        public void run() {
+            try {
+                while (true) {
+                    int32 token = input.take();
+                    if (token == 0) {
+                        done.put(id);
+                        return;
+                    }
+                    output.put(token - 1);
+                }
+            } catch (InterruptedException | QueueClosedException e) {
+                throw new IllegalStateException("ring broken: " + e.getMessage());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException, QueueClosedException {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 5000000;
+        // Capacity 1; at most 2 waiters: the task that takes and the one that puts.
+        BlockingQueue<int32>[] queues = new BlockingQueue<int32>[(uint64) RING];
+        for (int32 i = 0; i < RING; i = i + 1) {
+            queues[i] = new BlockingQueue<int32>(1, 2);
+        }
+        BlockingQueue<int32> done = new BlockingQueue<int32>(1, 2);
+        for (int32 i = 0; i < RING; i = i + 1) {
+            VirtualThread t = new VirtualThread(new Link(i + 1, queues[i], queues[(i + 1) % RING], done));
+            t.setDaemon(true); // the other tasks stay blocked on their input once the token is 0
+            t.start();
+        }
+        queues[0].put(n);
+        System.out.println(done.take());
+    }
+}

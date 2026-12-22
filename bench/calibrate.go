@@ -30,15 +30,15 @@ func (c *config) calibrate(names []string) error {
 		case s.table == "opt":
 			// Only the optimized table, which takes the size of the multi or single table (below).
 		case s.sizes.SingleList == "all":
-			if multi, err = s.calibrateTable("all"); err != nil {
+			if multi, err = s.calibrateOr("all", "eco-multi"); err != nil {
 				return err
 			}
 			single = "-"
 		default:
-			if multi, err = s.calibrateTable("multi"); err != nil {
+			if multi, err = s.calibrateOr("multi", "eco-multi"); err != nil {
 				return err
 			}
-			if single, err = s.calibrateTable("single"); err != nil {
+			if single, err = s.calibrateOr("single", "eco-single"); err != nil {
 				return err
 			}
 		}
@@ -61,6 +61,17 @@ func (c *config) calibrate(names []string) error {
 		}
 	}
 	return nil
+}
+
+// calibrateOr calibrates a langage pur table, or the écosystème table that takes its size when
+// the algorithm has no program in it (regexredux, zstd). The écosystème tables are not calibrated
+// otherwise: they run on the sizes of the langage pur tables.
+func (s *session) calibrateOr(table, eco string) (string, error) {
+	size, err := s.calibrateTable(table)
+	if err == nil && size == "-" {
+		return s.calibrateTable(eco)
+	}
+	return size, err
 }
 
 // calibrateTable climbs the ladder, smallest first, until the fastest program of a table runs
@@ -92,14 +103,14 @@ func (s *session) calibrateTable(table string) (string, error) {
 				out[i] = true // far behind the fastest: not tried on larger sizes
 				continue
 			}
-			ms, code := s.timed(r, w, nil)
+			ms, code := s.timed(r, w, nil, s.givenLimit())
 			if code != 0 {
 				out[i] = true // failed or too slow: not tried on larger sizes
 				continue
 			}
 			if ms < 1000 { // best of three for short runs
 				for range 2 {
-					if m, code := s.timed(r, w, nil); code == 0 && m < ms {
+					if m, code := s.timed(r, w, nil, s.givenLimit()); code == 0 && m < ms {
 						ms = m
 					}
 				}

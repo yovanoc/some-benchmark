@@ -1,0 +1,92 @@
+import tenor.math.Numbers;
+
+/**
+ * spectral-norm, multithreaded, the plain algorithm of the multi-thread table (see
+ * multi/README.md): the single-thread algorithm, each matrix-vector product split into BENCH_CPU
+ * blocks of contiguous rows, one Thread per block, started then joined for every product.
+ */
+public class SpectralNorm {
+    static fp64 a(int32 i, int32 j) {
+        return 1.0 / (fp64) ((i + j) * (i + j + 1) / 2 + i + 1);
+    }
+
+    static final class Rows implements Runnable {
+        final fp64[] v;
+        final fp64[] out;
+        final int32 n;
+        final int32 first;
+        final int32 last;
+        final boolean transposed;
+
+        Rows(fp64[] v, fp64[] out, int32 n, int32 first, int32 last, boolean transposed) {
+            this.v = v;
+            this.out = out;
+            this.n = n;
+            this.first = first;
+            this.last = last;
+            this.transposed = transposed;
+        }
+
+        public void run() {
+            for (int32 i = first; i < last; i = i + 1) {
+                fp64 s = 0.0;
+                for (int32 j = 0; j < n; j = j + 1) {
+                    s = s + (transposed ? a(j, i) : a(i, j)) * v[j];
+                }
+                out[i] = s;
+            }
+        }
+    }
+
+    /** BENCH_CPU when it holds a positive number, else the logical processors available. */
+    static int32 threads() {
+        String value = System.getenv("BENCH_CPU");
+        if (value != None and (not value.isEmpty())) {
+            try {
+                int64 t = Numbers.parseInt64(value);
+                if (t > 0) {
+                    return (int32) t;
+                }
+            } catch (NumberFormatException e) {
+            }
+        }
+        return (int32) Runtime.getRuntime().availableProcessors();
+    }
+
+    static void product(int32 n, int32 nt, fp64[] v, fp64[] out, boolean transposed) throws InterruptedException {
+        Thread[] running = new Thread[(uint64) nt];
+        for (int32 t = 0; t < nt; t = t + 1) {
+            int32 first = (int32) ((int64) n * (int64) t / (int64) nt);
+            int32 last = (int32) ((int64) n * (int64) (t + 1) / (int64) nt);
+            running[t] = new Thread(new Rows(v, out, n, first, last, transposed));
+            running[t].start();
+        }
+        for (int32 t = 0; t < nt; t = t + 1) {
+            running[t].join();
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 5500;
+        int32 nt = threads();
+        fp64[] u = new fp64[(uint64) n];
+        fp64[] v = new fp64[(uint64) n];
+        fp64[] tmp = new fp64[(uint64) n];
+        for (int32 i = 0; i < n; i = i + 1) {
+            u[i] = 1.0;
+        }
+        for (int32 i = 0; i < 10; i = i + 1) {
+            product(n, nt, u, tmp, false);
+            product(n, nt, tmp, v, true);
+            product(n, nt, v, tmp, false);
+            product(n, nt, tmp, u, true);
+        }
+        fp64 vbv = 0.0;
+        fp64 vv = 0.0;
+        for (int32 i = 0; i < n; i = i + 1) {
+            vbv = vbv + u[i] * v[i];
+            vv = vv + v[i] * v[i];
+        }
+        System.out.println(Fixed.nine(Math.sqrt(vbv / vv)));
+    }
+}

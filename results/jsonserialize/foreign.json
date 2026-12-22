@@ -1,0 +1,266 @@
+{
+ "c-jansson-eco-single": {
+  "lang": 99.5,
+  "foreign": 0,
+  "kernel": 0.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-json-c-eco-single": {
+  "lang": 99.5,
+  "foreign": 0,
+  "kernel": 0.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-json-glib-eco-single": {
+  "lang": 99.6,
+  "foreign": 0,
+  "kernel": 0.4,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-opt": {
+  "lang": 98.2,
+  "foreign": 0,
+  "kernel": 1.8,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "c-single": {
+  "lang": 99.5,
+  "foreign": 0,
+  "kernel": 0.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "csharp-eco-single": {
+  "lang": 80.5,
+  "foreign": 4.5,
+  "kernel": 1.1,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 2.9,
+   "libc": 1.6
+  }
+ },
+ "csharp-opt": {
+  "lang": 88.2,
+  "foreign": 2.9,
+  "kernel": 2.3,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 2,
+   "ld-linux-x86-64": 0.9
+  }
+ },
+ "csharp-single": {
+  "lang": 90.9,
+  "foreign": 2.6,
+  "kernel": 1.7,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 1.4,
+   "ld-linux-x86-64": 1.2
+  }
+ },
+ "go-eco-single": {
+  "lang": 99.1,
+  "foreign": 0,
+  "kernel": 0.9,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "go-opt": {
+  "lang": 98.5,
+  "foreign": 0,
+  "kernel": 1.4,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "go-single": {
+  "lang": 98.7,
+  "foreign": 0,
+  "kernel": 1.2,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "java-gson-eco-single": {
+  "lang": 87.1,
+  "foreign": 1.6,
+  "kernel": 1.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 1.4,
+   "ld-linux-x86-64": 0.1,
+   "libz": 0.1
+  }
+ },
+ "java-jackson-eco-single": {
+  "lang": 105.9,
+  "foreign": 2.7,
+  "kernel": 1.2,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 1.9,
+   "libz": 0.6,
+   "ld-linux-x86-64": 0.3
+  }
+ },
+ "java-opt": {
+  "lang": 87.5,
+  "foreign": 2.3,
+  "kernel": 2.5,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 2.2,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "java-single": {
+  "lang": 89.3,
+  "foreign": 1.2,
+  "kernel": 2.4,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 1.2,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "nim-eco-single": {
+  "lang": 95.5,
+  "foreign": 3.5,
+  "kernel": 1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 3.5
+  }
+ },
+ "nim-opt": {
+  "lang": 93.2,
+  "foreign": 5.6,
+  "kernel": 1.2,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 5.6
+  }
+ },
+ "nim-single": {
+  "lang": 95.1,
+  "foreign": 4.1,
+  "kernel": 0.8,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 4.1
+  }
+ },
+ "rust-eco-single": {
+  "lang": 89.3,
+  "foreign": 8.1,
+  "kernel": 2.6,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 8.1
+  }
+ },
+ "rust-opt": {
+  "lang": 96.6,
+  "foreign": 2.2,
+  "kernel": 1.3,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 2.2
+  }
+ },
+ "rust-single": {
+  "lang": 98.2,
+  "foreign": 1.2,
+  "kernel": 0.6,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 1.2
+  }
+ },
+ "tenor-eco-single": {
+  "lang": 98.5,
+  "foreign": 0.9,
+  "kernel": 1.5,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 0.8,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "tenor-opt": {
+  "lang": 93.6,
+  "foreign": 5.5,
+  "kernel": 1.1,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 5.5
+  }
+ },
+ "tenor-single": {
+  "lang": 93.3,
+  "foreign": 3.8,
+  "kernel": 0.7,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 3.8
+  }
+ },
+ "zig-eco-single": {
+  "lang": 99,
+  "foreign": 0.4,
+  "kernel": 0.6,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 0.4
+  }
+ },
+ "zig-opt": {
+  "lang": 97.7,
+  "foreign": 0.2,
+  "kernel": 2.2,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 0.2
+  }
+ },
+ "zig-single": {
+  "lang": 98.9,
+  "foreign": 0.4,
+  "kernel": 0.6,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libc": 0.4
+  }
+ }
+}

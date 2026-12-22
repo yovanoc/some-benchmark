@@ -1,0 +1,80 @@
+import tenor.math.BigInteger;
+import tenor.math.Numbers;
+
+/**
+ * bignums, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
+ * 6000!, fib(100000), sqrt(2) and e to 1000 decimals on multiprecision integers (Newton and a
+ * fixed-point series), each converted to decimal text, the whole repeated r times, with the
+ * multiprecision integers of the standard library (tenor.math.BigInteger).
+ */
+public class Bignums {
+    static String decimals(String name, String t) {
+        return name + ": " + t.substring(0, 1) + "." + t.substring(1, 11) + " ... " + t.substring(t.length() - 20, t.length());
+    }
+
+    static BigInteger power10(int32 e) {
+        BigInteger ten = BigInteger.ONE.multiply(10);
+        return ten.pow((uint32) e);
+    }
+
+    static String factorial() {
+        BigInteger f = BigInteger.ONE;
+        for (int64 k = 2; k <= 6000; k = k + 1) {
+            f = f.multiply(k);
+        }
+        String t = f.toString();
+        uint8[] digits = t.toUtf8();
+        int64 sum = 0;
+        for (uint64 i = 0; i < digits.length; i = i + 1) {
+            sum = sum + (int64) digits[i] - 48;
+        }
+        return "6000!: " + t.length() + " digits, sum " + sum;
+    }
+
+    static String fibonacci() {
+        BigInteger a = BigInteger.ZERO;
+        BigInteger b = BigInteger.ONE;
+        for (int32 k = 0; k < 100000; k = k + 1) {
+            BigInteger c = a.add(b);
+            a = b;
+            b = c;
+        }
+        String t = a.toString();
+        return "fib(100000): " + t.length() + " digits, last " + t.substring(t.length() - 20, t.length());
+    }
+
+    static String sqrt2() {
+        BigInteger s = power10(2000).multiply(2);
+        BigInteger x = power10(999).multiply(14);
+        BigInteger two = BigInteger.ONE.multiply(2);
+        for (int32 k = 0; k < 12; k = k + 1) {
+            x = x.add(s.divide(x)).divide(two);
+        }
+        return decimals("sqrt(2)", x.toString());
+    }
+
+    static String euler() {
+        BigInteger term = power10(1010);
+        BigInteger e = term;
+        for (int64 k = 1; k < 460; k = k + 1) {
+            term = term.divide(BigInteger.ONE.multiply(k));
+            e = e.add(term);
+        }
+        e = e.divide(power10(10));
+        return decimals("e", e.toString());
+    }
+
+    public static void main(String[] args) {
+        int32 r = args.length > 0 ? Numbers.parseInt32(args[0]) : 1;
+        String[] lines = ["", "", "", ""];
+        for (int32 i = 0; i < r; i = i + 1) {
+            lines = [factorial(), fibonacci(), sqrt2(), euler()];
+        }
+        StringBuilder out = new StringBuilder();
+        for (uint64 i = 0; i < lines.length; i = i + 1) {
+            out.append(lines[i]).append("\n");
+        }
+        System.out.print(out.toString());
+        System.out.flush();
+    }
+}

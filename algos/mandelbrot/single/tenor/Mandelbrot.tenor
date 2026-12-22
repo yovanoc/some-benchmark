@@ -1,10 +1,10 @@
+// mandelbrot, single table (SPEC.md, annex A.8), one thread: each pixel iterated on its own in
+// scalar 64-bit floating point, x * inv - 1.5 and y * inv - 1.0 for its coordinates, at most 50
+// iterations with the escape test after each one, 8 pixels packed per byte (leftmost pixel in the
+// high bit). Each row is written through System.out, the standard buffered writer, once computed.
+
 import tenor.math.Numbers;
 
-/**
- * mandelbrot, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
- * each pixel iterated on its own in scalar 64-bit floating point, at most 50 iterations with an
- * escape test after each one, 8 pixels packed per byte, each row written through System.out.
- */
 public class Mandelbrot {
     static final int32 ITERATIONS = 50;
 

@@ -1,6 +1,10 @@
+// fannkuch-redux, single table (SPEC.md, annex A.3), one thread: every permutation of 0 … n-1 in the
+// counting order of the annex (perm1 rotated, count[r] counting down), copied into perm and flipped
+// element by element until perm[0] is 0; maxFlips is the most flips, checksum adds the flips of the
+// even permutations and subtracts those of the odd ones.
+
 import tenor.math.Numbers;
 
-/** Benchmarks Game fannkuch-redux, single-threaded. */
 public class FannkuchRedux {
     public static void main(String[] args) {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 11;

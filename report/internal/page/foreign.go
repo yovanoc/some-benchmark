@@ -56,7 +56,7 @@ func (l *Libs) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// profile is what the report reads of the profile of a program in bin/foreign.json (make foreign,
+// profile is what the report reads of the profile of a program in results/ALGO/foreign.json (make foreign,
 // written by bench/internal/foreign).
 type profile struct {
 	Foreign float64 `json:"foreign"`
@@ -64,10 +64,10 @@ type profile struct {
 	Libs    Libs    `json:"libs"`
 }
 
-// foreignShares reads bin/foreign.json of an algorithm, or nothing.
+// foreignShares reads results/ALGO/foreign.json of an algorithm (algos is root/algos), or nothing.
 func foreignShares(algos, algo string) map[string]profile {
 	var shares map[string]profile
-	if b, err := os.ReadFile(filepath.Join(algos, algo, "bin", "foreign.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(algos), "results", algo, "foreign.json")); err == nil {
 		if json.Unmarshal(b, &shares) != nil {
 			return nil
 		}

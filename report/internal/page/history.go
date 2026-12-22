@@ -49,25 +49,10 @@ func webSource(root string) *WebSource {
 		return nil
 	}
 	host := m[1] + m[2] + m[3]
-	// The current version links to the default branch of origin (main): its pull requests are
-	// squash-merged, so the commit or branch the report is made on no longer exists once merged.
-	// The earlier versions link to their tag (template.html).
-	ref := strings.TrimPrefix(gitLine(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"), "origin/")
-	if ref == "" {
-		for _, b := range []string{"main", "master"} {
-			if _, ok := git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b); ok {
-				ref = b
-				break
-			}
-		}
-	}
-	if ref == "" {
-		ref = gitLine(root, "rev-parse", "--abbrev-ref", "HEAD")
-	}
-	if ref == "" || ref == "HEAD" {
-		ref = gitLine(root, "rev-parse", "HEAD")
-	}
-	return &WebSource{Web: "https://" + host + "/" + m[4], GitLab: strings.Contains(host, "gitlab"), Ref: ref,
+	// The current version links to its own tag, v + Version, like the earlier versions link to
+	// theirs (template.html): the tag is made by hand once the report is published, so the links
+	// work from then on, and keep pointing at the code these results were measured with.
+	return &WebSource{Web: "https://" + host + "/" + m[4], GitLab: strings.Contains(host, "gitlab"), Ref: "v" + Version,
 		Prefix: gitLine(root, "rev-parse", "--show-prefix")}
 }
 
@@ -141,7 +126,8 @@ func taggedReports(root string) []Tagged {
 	out := []Tagged{}
 	for l := range strings.Lines(tags) {
 		tag, date, _ := strings.Cut(strings.TrimRight(l, "\n"), "\t")
-		if !versionTag.MatchString(tag) {
+		// The tag of the current version is this report itself: it is not listed twice.
+		if !versionTag.MatchString(tag) || strings.TrimPrefix(tag, "v") == Version {
 			continue
 		}
 		page, _ := git(root, "show", tag+":"+prefix+"report.html")
@@ -188,13 +174,16 @@ func taggedReports(root string) []Tagged {
 	return out
 }
 
-// tableKeys returns the tables of report data in the order of the page: multi, single, opt, others.
+// tableKeys returns the tables of report data in the order of the page (tableNames), then the others.
 func tableKeys(tables map[string]any) []string {
 	var keys []string
 	for k := range tables {
 		keys = append(keys, k)
 	}
-	rank := map[string]int{"multi": 0, "single": 1, "opt": 2}
+	rank := map[string]int{}
+	for i, t := range tableNames {
+		rank[t] = i
+	}
 	sort.Slice(keys, func(i, j int) bool {
 		ri, iok := rank[keys[i]]
 		rj, jok := rank[keys[j]]

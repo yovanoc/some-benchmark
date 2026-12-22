@@ -1,17 +1,19 @@
-// spectral-norm, single-threaded, the plain algorithm shared by every program of the
-// single-thread table (c-single, rust-single, tenor-single): A(i, j) computed and divided for
-// each element, one scalar sum per row, no explicit vector and no reciprocal approximation.
-// The compatibility block at the end ports the I/O and arguments to the std.Io API of Zig 0.17.
+// spectral-norm, single table (SPEC.md, annex A.13), one thread: 10 rounds of v = AᵗA·u, u = AᵗA·v,
+// with A(i, j) = 1 / ((i+j)(i+j+1)/2 + i + 1), the denominator computed in integers then divided
+// for each element (no cached matrix, no approximate reciprocal), and one scalar sum per row in the
+// order j = 0 … n-1; then sqrt(u·v / v·v), each dot product a single sum in index order, printed
+// with 9 decimals.
 
 const std = @import("std");
 
 fn a(i: usize, j: usize) f64 {
-    return 1.0 / @as(f64, @floatFromInt((i + j) * (i + j + 1) / 2 + i + 1));
+    const d: i64 = @intCast((i + j) * (i + j + 1) / 2 + i + 1); // signed: one cvtsi2sd on x86-64-v1, as C int; usize→f64 takes several
+    return 1.0 / @as(f64, @floatFromInt(d));
 }
 
 fn av(v: []const f64, out: []f64) void {
     for (out, 0..) |*o, i| {
-        var s: f64 = 0;
+        var s: f64 = 0.0;
         for (v, 0..) |x, j| s += a(i, j) * x;
         o.* = s;
     }
@@ -19,7 +21,7 @@ fn av(v: []const f64, out: []f64) void {
 
 fn atv(v: []const f64, out: []f64) void {
     for (out, 0..) |*o, i| {
-        var s: f64 = 0;
+        var s: f64 = 0.0;
         for (v, 0..) |x, j| s += a(j, i) * x;
         o.* = s;
     }
@@ -30,69 +32,31 @@ fn atav(v: []const f64, out: []f64, tmp: []f64) void {
     atv(tmp, out);
 }
 
-fn originalMain() !void {
-    const n = try get_n();
-    const allocator = std.heap.c_allocator;
-    const u = try allocator.alloc(f64, n);
-    defer allocator.free(u);
-    const v = try allocator.alloc(f64, n);
-    defer allocator.free(v);
-    const tmp = try allocator.alloc(f64, n);
-    defer allocator.free(tmp);
-    @memset(u, 1);
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 5500;
+    const gpa = init.gpa;
+    const u = try gpa.alloc(f64, n);
+    defer gpa.free(u);
+    const v = try gpa.alloc(f64, n);
+    defer gpa.free(v);
+    const tmp = try gpa.alloc(f64, n);
+    defer gpa.free(tmp);
+    @memset(u, 1.0);
+    @memset(v, 0.0);
+    @memset(tmp, 0.0);
     for (0..10) |_| {
         atav(u, v, tmp);
         atav(v, u, tmp);
     }
-    var vbv: f64 = 0;
-    var vv: f64 = 0;
+    var vbv: f64 = 0.0;
+    var vv: f64 = 0.0;
     for (u, v) |x, y| {
         vbv += x * y;
         vv += y * y;
     }
-    const stdout = compatStdout();
-    try stdout.print("{d:.9}\n", .{std.math.sqrt(vbv / vv)});
-}
-
-fn get_n() !usize {
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const arg = arg_it.next() orelse return 5500;
-    return try std.fmt.parseInt(usize, arg, 10);
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
+    // printf rounds from the exact binary value, ties to even (SPEC.md §4.7); std.fmt's {d:.9} rounds
+    // the shortest round-trip digits half up, a double rounding.
+    _ = std.c.printf("%.9f\n", @sqrt(vbv / vv));
 }

@@ -1,1 +1,0 @@
-clang -Iexamples/algos/jsonserialize/opt/c/include -Iexamples/algos/jsonparse/single/c/include {src} examples/algos/jsonparse/single/c/include/yyjson.c -fopenmp -o {exe}

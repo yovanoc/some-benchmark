@@ -1,8 +1,9 @@
-// fasta, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md): the
-// single-thread algorithm by blocks of 1024 lines; for each block the main thread steps the linear
-// congruential generator once per nucleotide, BENCH_CPU threads (contiguous runs of lines, created
-// then joined for every block) choose the nucleotides by the linear search of the single program,
-// then the main thread writes the block.
+// fasta, multi table (SPEC.md, annex A.4): the single program's algorithm, with the random
+// sequences in blocks of B = 16384 lines of 60. For each block the main thread steps the one
+// generator once per nucleotide, in order; then T threads (BENCH_CPU, created then joined for each
+// block) each choose the nucleotides of a contiguous run of lines, L*t/T to L*(t+1)/T, by the
+// single's linear search into the block buffer; then the main thread writes the block in one write.
+// The ALU repeat stays on the main thread, line by line.
 
 use std::io::{self, BufWriter, Write};
 use std::thread;
@@ -11,7 +12,7 @@ const IM: u32 = 139968;
 const IA: u32 = 3877;
 const IC: u32 = 29573;
 const LINE: usize = 60;
-const BLOCK_LINES: usize = 1024;
+const BLOCK_LINES: usize = 16384;
 
 const ALU: &[u8] = b"GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG\
 GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA\
@@ -52,54 +53,22 @@ fn threads() -> usize {
         .unwrap_or_else(|| thread::available_parallelism().map(|p| p.get()).unwrap_or(1))
 }
 
+// The nucleotides of whole lines: the draws in r, the lines of 61 bytes in out.
 fn lines(r: &[f64], out: &mut [u8], cumulative: &[f64], symbols: &[u8]) {
-    let k = symbols.len();
-    let prefix_symbols = &symbols[..k - 1];
-    let prefix_cumulative = &cumulative[..k - 1];
+    let thresholds = &cumulative[..symbols.len() - 1];
     for (values, line) in r.chunks(LINE).zip(out.chunks_mut(LINE + 1)) {
         for (c, &x) in line.iter_mut().zip(values) {
-            let mut symbol = symbols[k - 1];
-            for (&candidate, &threshold) in prefix_symbols.iter().zip(prefix_cumulative) {
-                if !(x >= threshold) {
-                    symbol = candidate;
-                    break;
-                }
+            let mut j = 0;
+            while j < thresholds.len() && x >= thresholds[j] {
+                j += 1;
             }
-            *c = symbol;
+            *c = symbols[j];
         }
         line[values.len()] = b'\n';
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lines_preserve_selection_edges() {
-        let values = [0.0, 0.5, 1.0, f64::NAN];
-        for (symbols, cumulative) in [
-            (&b"abc"[..], &[0.5, f64::NAN, 1.0][..]),
-            (&b"abc"[..], &[0.0, 0.0, 0.0][..]),
-            (&b"a"[..], &[0.0][..]),
-        ] {
-            let mut actual = [0; 5];
-            lines(&values, &mut actual, cumulative, symbols);
-            let mut expected = Vec::new();
-            for &x in &values {
-                let mut j = 0;
-                while j < symbols.len() - 1 && x >= cumulative[j] {
-                    j += 1;
-                }
-                expected.push(symbols[j]);
-            }
-            expected.push(b'\n');
-            assert_eq!(actual.as_slice(), expected);
-        }
-    }
-}
-
-fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], probabilities: &[f64], mut count: usize) -> io::Result<()> {
+fn random(out: &mut impl Write, rng: &mut Random, nt: usize, header: &str, symbols: &[u8], probabilities: &[f64], mut count: usize) -> io::Result<()> {
     let mut cumulative = Vec::with_capacity(probabilities.len());
     let mut sum = 0.0;
     for p in probabilities {
@@ -107,12 +76,11 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
         cumulative.push(sum);
     }
     out.write_all(header.as_bytes())?;
-    let nt = threads();
     let mut r = vec![0.0f64; BLOCK_LINES * LINE];
     let mut block = vec![0u8; BLOCK_LINES * (LINE + 1)];
     while count > 0 {
         let m = count.min(BLOCK_LINES * LINE);
-        let nl = (m + LINE - 1) / LINE;
+        let nl = m.div_ceil(LINE);
         for x in &mut r[..m] {
             *x = rng.next();
         }
@@ -120,15 +88,13 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
         let values = &r[..m];
         thread::scope(|scope| {
             let mut rest = &mut block[..m + nl];
-            let mut first = 0;
             for t in 0..nt {
-                let last = nl * (t + 1) / nt;
+                let (first, last) = (nl * t / nt, nl * (t + 1) / nt);
                 let end = (last * LINE).min(m);
-                let (part, tail) = rest.split_at_mut(end - first * LINE + (last - first));
+                let (part, tail) = rest.split_at_mut(end + last - first * (LINE + 1));
                 rest = tail;
                 let vals = &values[first * LINE..end];
                 scope.spawn(move || lines(vals, part, cumulative, symbols));
-                first = last;
             }
         });
         out.write_all(&block[..m + nl])?;
@@ -139,13 +105,13 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
 
 fn main() -> io::Result<()> {
     let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let nt = threads();
+    let mut out = BufWriter::new(io::stdout().lock());
     let mut rng = Random(42);
     repeat(&mut out, ">ONE Homo sapiens alu\n", n * 2)?;
-    random(&mut out, &mut rng, ">TWO IUB ambiguity codes\n", b"acgtBDHKMNRSVWY",
+    random(&mut out, &mut rng, nt, ">TWO IUB ambiguity codes\n", b"acgtBDHKMNRSVWY",
         &[0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02], n * 3)?;
-    random(&mut out, &mut rng, ">THREE Homo sapiens frequency\n", b"acgt",
+    random(&mut out, &mut rng, nt, ">THREE Homo sapiens frequency\n", b"acgt",
         &[0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], n * 5)?;
     out.flush()
 }

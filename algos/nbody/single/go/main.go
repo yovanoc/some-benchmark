@@ -1,6 +1,9 @@
-// n-body, single-threaded, the plain algorithm of the single-thread table (see single/README.md):
-// five bodies, each a record of seven 64-bit floats, advanced by the pair loop i < j with one
-// square root per pair (no vectors, no approximate reciprocal square root).
+// nbody, single table (SPEC.md, annex A.9), on one thread. Five bodies (the Sun, Jupiter, Saturn,
+// Uranus, Neptune), each a struct of seven float64 in an array. The Sun gets the opposite of the
+// total momentum, then n steps of 0.01: the pair loop i < j with one square root per pair updates
+// the velocities, then every position moves. The energy is printed with 9 decimals before and
+// after. Every sum and product is grouped as in the annex, and every product that feeds a sum is
+// converted with float64(), which forbids Go to fuse them into a multiply-add (SPEC.md §4.7).
 package main
 
 import (
@@ -22,41 +25,41 @@ func planet(x, y, z, vx, vy, vz, mass float64) Body {
 	return Body{x, y, z, vx * DAYS_PER_YEAR, vy * DAYS_PER_YEAR, vz * DAYS_PER_YEAR, mass * SOLAR_MASS}
 }
 
-// The float64() conversions forbid the fused multiply-adds that Go may otherwise emit, as in the
-// other languages.
 func advance(bodies *[5]Body, dt float64) {
 	for i := 0; i < 5; i++ {
 		for j := i + 1; j < 5; j++ {
 			dx := bodies[i].x - bodies[j].x
 			dy := bodies[i].y - bodies[j].y
 			dz := bodies[i].z - bodies[j].z
-			d2 := float64(dx*dx) + float64(dy*dy) + float64(dz*dz)
+			d2 := (float64(dx*dx) + float64(dy*dy)) + float64(dz*dz)
 			mag := dt / (d2 * math.Sqrt(d2))
-			bodies[i].vx -= float64(dx * bodies[j].mass * mag)
-			bodies[i].vy -= float64(dy * bodies[j].mass * mag)
-			bodies[i].vz -= float64(dz * bodies[j].mass * mag)
-			bodies[j].vx += float64(dx * bodies[i].mass * mag)
-			bodies[j].vy += float64(dy * bodies[i].mass * mag)
-			bodies[j].vz += float64(dz * bodies[i].mass * mag)
+			mi, mj := bodies[i].mass, bodies[j].mass
+			bodies[i].vx -= float64((dx * mj) * mag)
+			bodies[i].vy -= float64((dy * mj) * mag)
+			bodies[i].vz -= float64((dz * mj) * mag)
+			bodies[j].vx += float64((dx * mi) * mag)
+			bodies[j].vy += float64((dy * mi) * mag)
+			bodies[j].vz += float64((dz * mi) * mag)
 		}
 	}
 	for i := range bodies {
-		bodies[i].x += float64(dt * bodies[i].vx)
-		bodies[i].y += float64(dt * bodies[i].vy)
-		bodies[i].z += float64(dt * bodies[i].vz)
+		b := &bodies[i]
+		b.x += float64(dt * b.vx)
+		b.y += float64(dt * b.vy)
+		b.z += float64(dt * b.vz)
 	}
 }
 
 func energy(bodies *[5]Body) float64 {
 	e := 0.0
-	for i := 0; i < 5; i++ {
-		b := bodies[i]
-		e += float64(0.5 * b.mass * (float64(b.vx*b.vx) + float64(b.vy*b.vy) + float64(b.vz*b.vz)))
+	for i := range bodies {
+		b := &bodies[i]
+		e += float64((0.5 * b.mass) * ((float64(b.vx*b.vx) + float64(b.vy*b.vy)) + float64(b.vz*b.vz)))
 		for j := i + 1; j < 5; j++ {
 			dx := b.x - bodies[j].x
 			dy := b.y - bodies[j].y
 			dz := b.z - bodies[j].z
-			e -= float64(b.mass*bodies[j].mass) / math.Sqrt(float64(dx*dx)+float64(dy*dy)+float64(dz*dz))
+			e -= (b.mass * bodies[j].mass) / math.Sqrt((float64(dx*dx)+float64(dy*dy))+float64(dz*dz))
 		}
 	}
 	return e
@@ -65,7 +68,10 @@ func energy(bodies *[5]Body) float64 {
 func main() {
 	n := 1000
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	bodies := [5]Body{
 		{0, 0, 0, 0, 0, 0, SOLAR_MASS},
@@ -75,10 +81,10 @@ func main() {
 		planet(1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01, 2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05),
 	}
 	px, py, pz := 0.0, 0.0, 0.0
-	for _, b := range bodies {
-		px += float64(b.vx * b.mass)
-		py += float64(b.vy * b.mass)
-		pz += float64(b.vz * b.mass)
+	for i := range bodies {
+		px += float64(bodies[i].vx * bodies[i].mass)
+		py += float64(bodies[i].vy * bodies[i].mass)
+		pz += float64(bodies[i].vz * bodies[i].mass)
 	}
 	bodies[0].vx = -px / SOLAR_MASS
 	bodies[0].vy = -py / SOLAR_MASS

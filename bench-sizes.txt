@@ -15,6 +15,12 @@
 # the same algorithm with the features allowed by algos/OPT.md. It is not calibrated: it is the
 # multi-thread size (the single-thread one without a multi-thread table), so that an optimized
 # program runs on the same input as the multi and single programs of its language.
+#
+# The écosystème tables have no column: ALGO/eco-multi/ (label LANG-eco) runs on the multi-thread
+# size and ALGO/eco-single/ (label LANG-eco-single) on the single-thread one; with "all", the
+# eco-multi table is the one table of every écosystème program. They are not calibrated, except
+# that a size whose langage pur table has no program (regexredux, zstd) is calibrated on its
+# écosystème table.
 bignums        | -        | 20       |     | 20
 binarytrees    | 19       | 18       |     | 19
 fannkuchredux  | 11       | 10       |     | 11
@@ -28,6 +34,7 @@ pidigits       | -        | 10000    |     | 10000
 regexredux     | 5000000  | 2500000  |     | 5000000
 revcomp        | 25000000 | 25000000 |     | 25000000
 spectralnorm   | 5500     | 3000     |     | 5500
+startup        | none     | none     |     | -
 threadring     | 5000000  | -        | all | -
 virtualthreads | 1000000  | -        | all | -
 zstd           | -        | 8 1      |     | 8 1

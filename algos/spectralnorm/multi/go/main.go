@@ -1,12 +1,13 @@
-// spectral-norm, multithreaded, the plain algorithm of the multi-thread table (see multi/README.md):
-// the single-thread algorithm, each matrix-vector product split into BENCH_CPU blocks of
-// contiguous rows, one goroutine per block, started then waited (sync.WaitGroup) for every
-// product. Each product added to a sum is converted with float64(...), which forbids its fusion
-// into an FMA (IEEE-strict arithmetic, as the other programs).
+// spectral-norm, multi table (SPEC.md, annex A.13): the single's algorithm (A(i, j) divided for each
+// element, one scalar sum per row in the order j = 0 … n-1), with each of the 40 matrix-vector
+// products split into T = BENCH_CPU blocks of contiguous rows [n*t/T, n*(t+1)/T), one goroutine per
+// block, started then waited (sync.WaitGroup) for every product. The dot products and the output
+// are computed on the main goroutine as in the single, so the result does not depend on T. Every
+// product added to a sum is converted with float64(), which forbids Go to fuse them into a
+// multiply-add (SPEC.md §4.7).
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"math"
 	"os"
@@ -19,6 +20,7 @@ func a(i, j int) float64 {
 	return 1.0 / float64((i+j)*(i+j+1)/2+i+1)
 }
 
+// threads is T: BENCH_CPU when it holds a positive integer, else the number of logical processors.
 func threads() int {
 	if t, err := strconv.Atoi(os.Getenv("BENCH_CPU")); err == nil && t > 0 {
 		return t
@@ -26,26 +28,28 @@ func threads() int {
 	return runtime.NumCPU()
 }
 
+// rows computes out[i] for the rows i in [from, to) of A·v, or of Aᵗ·v if transposed.
+func rows(v, out []float64, from, to int, transposed bool) {
+	for i := from; i < to; i++ {
+		s := 0.0
+		if transposed {
+			for j, x := range v {
+				s += float64(a(j, i) * x)
+			}
+		} else {
+			for j, x := range v {
+				s += float64(a(i, j) * x)
+			}
+		}
+		out[i] = s
+	}
+}
+
 func product(nt int, v, out []float64, transposed bool) {
 	n := len(v)
 	var wg sync.WaitGroup
-	for t := 0; t < nt; t++ {
-		from, to := n*t/nt, n*(t+1)/nt
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := from; i < to; i++ {
-				s := 0.0
-				for j := 0; j < n; j++ {
-					if transposed {
-						s += float64(a(j, i) * v[j])
-					} else {
-						s += float64(a(i, j) * v[j])
-					}
-				}
-				out[i] = s
-			}
-		}()
+	for t := range nt {
+		wg.Go(func() { rows(v, out, n*t/nt, n*(t+1)/nt, transposed) })
 	}
 	wg.Wait()
 }
@@ -53,27 +57,28 @@ func product(nt int, v, out []float64, transposed bool) {
 func main() {
 	n := 5500
 	if len(os.Args) > 1 {
-		n, _ = strconv.Atoi(os.Args[1])
+		var err error
+		if n, err = strconv.Atoi(os.Args[1]); err != nil {
+			panic(err)
+		}
 	}
 	nt := threads()
 	u := make([]float64, n)
 	v := make([]float64, n)
-	t := make([]float64, n)
+	tmp := make([]float64, n)
 	for i := range u {
-		u[i] = 1
+		u[i] = 1.0
 	}
-	for i := 0; i < 10; i++ {
-		product(nt, u, t, false)
-		product(nt, t, v, true)
-		product(nt, v, t, false)
-		product(nt, t, u, true)
+	for range 10 {
+		product(nt, u, tmp, false)
+		product(nt, tmp, v, true)
+		product(nt, v, tmp, false)
+		product(nt, tmp, u, true)
 	}
 	vbv, vv := 0.0, 0.0
-	for i := 0; i < n; i++ {
+	for i := range u {
 		vbv += float64(u[i] * v[i])
 		vv += float64(v[i] * v[i])
 	}
-	out := bufio.NewWriter(os.Stdout)
-	fmt.Fprintf(out, "%.9f\n", math.Sqrt(vbv/vv))
-	out.Flush()
+	fmt.Printf("%.9f\n", math.Sqrt(vbv/vv))
 }

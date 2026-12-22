@@ -1,0 +1,65 @@
+{
+ "c-eco-single": {
+  "lang": 99.6,
+  "foreign": 0,
+  "kernel": 0.4,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "csharp-eco-single": {
+  "lang": 99,
+  "foreign": 0.9,
+  "kernel": 0.6,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "ld-linux-x86-64": 0.6,
+   "libc": 0.3
+  }
+ },
+ "go-eco-single": {
+  "lang": 99.2,
+  "foreign": 0.1,
+  "kernel": 0.8,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {}
+ },
+ "java-eco-single": {
+  "lang": 56.8,
+  "foreign": 38.3,
+  "kernel": 1,
+  "unknown": 0,
+  "stripped": false,
+  "libs": {
+   "libzstd-jni-1.6.0-26846976595583647154": 35.6,
+   "libc": 1.9,
+   "ld-linux-x86-64": 0.4,
+   "libz": 0.4
+  }
+ },
+ "rust-eco-single": {
+  "lang": 10,
+  "foreign": 87.4,
+  "kernel": 0.4,
+  "unknown": 2.2,
+  "stripped": false,
+  "libs": {
+   "libzstd": 86.2,
+   "libc": 1.1,
+   "ld-linux-x86-64": 0.1
+  }
+ },
+ "tenor-eco-single": {
+  "lang": 98.2,
+  "foreign": 1.6,
+  "kernel": 0.8,
+  "unknown": 0,
+  "stripped": true,
+  "libs": {
+   "libc": 1.5,
+   "ld-linux-x86-64": 0.1
+  }
+ }
+}

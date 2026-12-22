@@ -5,6 +5,7 @@ package proc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -103,4 +104,85 @@ func quote(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// Sample is one measured run of a program (Measure).
+type Sample struct {
+	Wall, User, Sys time.Duration
+	MaxRSS          int64 // peak resident set of the waited process, in bytes (ru_maxrss)
+	Code            int   // exit status, as Run gives it
+}
+
+// Measure runs argv as Run does, with the environment env (nil: this process's), and returns its
+// wall time from the start of the process to its end, its user and system CPU time and its peak
+// resident set (the rusage of the waited process: SPEC §9.3). With a launcher (Launcher), the
+// program is started by it (launcher/launch.zig) and these are the rusage it reports, so that the peak resident set is
+// the program's and not bench's; without one, those of the process Go starts.
+func Measure(argv []string, stdin string, stdout io.Writer, timeout time.Duration, env []string, launcher string) Sample {
+	in, err := os.Open(stdin)
+	if err != nil {
+		return Sample{Code: 1}
+	}
+	defer in.Close()
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var report, w *os.File
+	if launcher != "" {
+		if report, w, err = os.Pipe(); err != nil {
+			return Sample{Code: 1}
+		}
+		defer report.Close()
+		argv = append([]string{launcher}, argv...)
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Env = in, stdout, env
+	if w != nil {
+		cmd.ExtraFiles = []*os.File{w} // fd 3 of the launcher
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	start := time.Now()
+	err = cmd.Start()
+	if w != nil {
+		w.Close()
+	}
+	if err == nil {
+		err = cmd.Wait()
+	}
+	s := Sample{Wall: time.Since(start), Code: status(ctx, err)}
+	if launcher == "" {
+		if cmd.ProcessState != nil {
+			s.User, s.Sys = cmd.ProcessState.UserTime(), cmd.ProcessState.SystemTime()
+			if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
+				s.MaxRSS = int64(ru.Maxrss) * maxRSSUnit
+			}
+		}
+		return s
+	}
+	// The launcher's report: "STATUS UTIME_US STIME_US MAXRSS". None when it was stopped (time limit)
+	// or could not run the program to its end: its own exit status stays.
+	b, _ := io.ReadAll(report)
+	var ws syscall.WaitStatus
+	var utime, stime, rss int64
+	if n, _ := fmt.Sscanf(string(b), "%d %d %d %d", &ws, &utime, &stime, &rss); n != 4 || s.Code != 0 {
+		if s.Code == 0 {
+			s.Code = 1
+		}
+		return s
+	}
+	s.User, s.Sys, s.MaxRSS = time.Duration(utime)*time.Microsecond, time.Duration(stime)*time.Microsecond, rss*maxRSSUnit
+	switch {
+	case ws.Exited():
+		s.Code = ws.ExitStatus()
+	case ws.Signaled():
+		s.Code = 128 + int(ws.Signal())
+	default:
+		s.Code = 1
+	}
+	return s
 }

@@ -1,32 +1,33 @@
-// Virtual threads benchmark, C# version: async tasks on the thread pool (.NET has no virtual threads).
-// n tasks each yield 10 times, delay 1 ms, then add their index to a sum; main awaits them all.
-using System;
-using System.Threading;
-using System.Threading.Tasks;
+// virtualthreads, multi table (SPEC.md, annex A.15), with async tasks: main calls the async method
+// Work directly n times (no Task.Run), all tasks alive together; task i awaits the task of a closed
+// latch, a TaskCompletionSource created with TaskCreationOptions.RunContinuationsAsynchronously,
+// then adds i to a shared sum (Interlocked.Add). Once the n tasks are started, main opens the latch
+// (SetResult, which queues every waiting task on the thread pool), awaits the n tasks with
+// Task.WhenAll and prints the sum. Default runtime: the thread pool sizes itself from the
+// processors .NET sees (DOTNET_PROCESSOR_COUNT, set by the bench from BENCH_CPU); the program does
+// not read BENCH_CPU.
 
 class VirtualThreads
 {
+    static readonly TaskCompletionSource latch = new(TaskCreationOptions.RunContinuationsAsynchronously);
     static long sum;
 
-    static async Task Work(long index)
+    static async Task Work(long i)
     {
-        for (int k = 0; k < 10; k++)
-        {
-            await Task.Yield();
-        }
-        await Task.Delay(1);
-        Interlocked.Add(ref sum, index);
+        await latch.Task;
+        Interlocked.Add(ref sum, i);
     }
 
     static async Task Main(string[] args)
     {
-        int n = args.Length > 0 ? int.Parse(args[0]) : 100000;
+        int n = args.Length > 0 ? int.Parse(args[0]) : 1_000_000;
         var tasks = new Task[n];
         for (int i = 0; i < n; i++)
         {
             tasks[i] = Work(i);
         }
+        latch.SetResult();
         await Task.WhenAll(tasks);
-        Console.WriteLine($"virtual threads: {n}, sum: {Interlocked.Read(ref sum)}");
+        Console.WriteLine($"virtual threads: {n}, sum: {sum}");
     }
 }

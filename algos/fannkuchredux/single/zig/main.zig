@@ -1,90 +1,50 @@
-// fannkuch-redux, single-threaded, the plain algorithm shared by every program of the
-// single-thread table (see single/README.md): permutations in counting order of single/c/main.c,
-// each one copied and flipped element by element; no vector, no shuffle table, no packed integer.
-// The compatibility block at the end ports the I/O and arguments to the std.Io API of Zig 0.17.
+// fannkuch-redux, single table (SPEC.md, annex A.3), one thread: the n! permutations of 0..n-1 in
+// the counting order of the annex (perm1 rotated by the counters count), one by one; each is copied
+// into perm and its prefix perm[0..k], k = perm[0], reversed element by element until perm[0] is 0.
+// Prints the checksum (flips added for even permutation indices, subtracted for odd ones) and the
+// maximum number of flips.
 
 const std = @import("std");
 
-fn originalMain() !void {
-    var arg_it = compatArgs();
-    _ = arg_it.skip();
-    const n: i32 = if (arg_it.next()) |a| try std.fmt.parseInt(i32, a, 10) else 11;
-    const nu: usize = @intCast(n);
-    var perm: [16]i32 = @splat(0);
-    var perm1: [16]i32 = @splat(0);
-    var count: [16]i32 = @splat(0);
+pub fn main(init: std.process.Init) !void {
+    var args = init.minimal.args.iterate();
+    _ = args.skip();
+    const n: usize = if (args.next()) |a| try std.fmt.parseInt(usize, a, 10) else 11;
+    var perm: [16]i32 = undefined;
+    var perm1: [16]i32 = undefined;
+    var count: [16]i32 = undefined;
     var max_flips: i32 = 0;
     var checksum: i32 = 0;
-    var perm_count: i32 = 0;
+    var perm_count: u64 = 0;
     var r = n;
-    for (0..nu) |i| perm1[i] = @intCast(i);
+    for (0..n) |i| perm1[i] = @intCast(i);
     while (true) {
-        while (r != 1) : (r -= 1) count[@intCast(r - 1)] = r;
-        @memcpy(perm[0..nu], perm1[0..nu]);
+        while (r != 1) : (r -= 1) count[r - 1] = @intCast(r);
+        @memcpy(perm[0..n], perm1[0..n]);
         var flips: i32 = 0;
         while (true) {
-            const k = perm[0];
+            const k: usize = @intCast(perm[0]);
             if (k == 0) break;
-            const k2 = (k + 1) >> 1;
-            var i: i32 = 0;
-            while (i < k2) : (i += 1) {
-                const t = perm[@intCast(i)];
-                perm[@intCast(i)] = perm[@intCast(k - i)];
-                perm[@intCast(k - i)] = t;
-            }
+            for (0..(k + 1) / 2) |i| std.mem.swap(i32, &perm[i], &perm[k - i]);
             flips += 1;
         }
-        if (flips > max_flips) max_flips = flips;
-        checksum += if (@mod(perm_count, 2) == 0) flips else -flips;
+        max_flips = @max(max_flips, flips);
+        checksum += if (perm_count % 2 == 0) flips else -flips;
         while (true) {
             if (r == n) {
-                try compatStdout().print("{d}\nPfannkuchen({d}) = {d}\n", .{ checksum, n, max_flips });
+                var buffer: [256]u8 = undefined;
+                var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+                try stdout.interface.print("{d}\nPfannkuchen({d}) = {d}\n", .{ checksum, n, max_flips });
+                try stdout.interface.flush();
                 return;
             }
-            const ru: usize = @intCast(r);
             const p0 = perm1[0];
-            for (0..ru) |i| perm1[i] = perm1[i + 1];
-            perm1[ru] = p0;
-            count[ru] -= 1;
-            if (count[ru] > 0) break;
+            for (0..r) |i| perm1[i] = perm1[i + 1];
+            perm1[r] = p0;
+            count[r] -= 1;
+            if (count[r] > 0) break;
             r += 1;
         }
         perm_count += 1;
     }
-}
-
-// ---- Adaptation: Zig 0.17 compatibility (std.Io replaces std.io and std.process.args) ----
-var compat_io: std.Io = undefined;
-var compat_args: []const [:0]const u8 = &.{};
-var compat_stdout_buffer: [1 << 16]u8 = undefined;
-var compat_stdout_writer: std.Io.File.Writer = undefined;
-
-const CompatArgs = struct {
-    i: usize = 0,
-    fn skip(self: *CompatArgs) bool {
-        if (self.i >= compat_args.len) return false;
-        self.i += 1;
-        return true;
-    }
-    fn next(self: *CompatArgs) ?[:0]const u8 {
-        if (self.i >= compat_args.len) return null;
-        self.i += 1;
-        return compat_args[self.i - 1];
-    }
-};
-
-fn compatArgs() CompatArgs {
-    return .{};
-}
-
-fn compatStdout() *std.Io.Writer {
-    return &compat_stdout_writer.interface;
-}
-
-pub fn main(init: std.process.Init) !void {
-    compat_io = init.io;
-    compat_args = try init.minimal.args.toSlice(init.arena.allocator());
-    compat_stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &compat_stdout_buffer);
-    try originalMain();
-    try compat_stdout_writer.interface.flush();
 }

@@ -1,43 +1,49 @@
+// virtualthreads, multi table (SPEC.md, annex A.15), pure language, the lightweight tasks of the
+// language's runtime (tenor.util.concurrent has no CountDownLatch nor barrier):
+// main launches n virtual threads (VirtualThread.spawn), kept in an array; task i waits on a common
+// CompletableFuture (get), then adds i to a shared AtomicInt64. Once the n tasks are launched, main
+// completes the future once (complete), which releases them all, joins each thread and prints n and
+// the sum. Default runtime configuration: the program does not read BENCH_CPU, the runtime takes
+// its carrier threads from the processors it sees.
+
 import tenor.math.Numbers;
-import tenor.time.Duration;
 import tenor.util.concurrent.AtomicInt64;
-
-/**
- * Virtual threads (21P): n threads each yield 10 times, sleep 1 ms, then add their index to a shared sum;
- * the main thread joins them all. Measures creation, switches, timers and joins.
- */
-final class Worker implements Runnable {
-    private final AtomicInt64 sum;
-    private final int64 index;
-
-    Worker(AtomicInt64 sum, int64 index) {
-        this.sum = sum;
-        this.index = index;
-    }
-
-    public void run() {
-        for (int32 k = 0; k < 10; k = k + 1) {
-            Thread.yield();
-        }
-        try {
-            Thread.sleep(Duration.ofMillis(1));
-        } catch (InterruptedException e) {
-            return;
-        }
-        sum.addAndGet(index);
-    }
-}
+import tenor.util.concurrent.CompletableFuture;
 
 public class VirtualThreads {
+    /** Task i: waits for the gate to open, then adds i to the shared sum. */
+    static final class Task implements Runnable {
+        final CompletableFuture<boolean> gate;
+        final AtomicInt64 sum;
+        final int64 i;
+
+        Task(CompletableFuture<boolean> gate, AtomicInt64 sum, int64 i) {
+            this.gate = gate;
+            this.sum = sum;
+            this.i = i;
+        }
+
+        public void run() {
+            try {
+                gate.get();
+            } catch (Exception e) {
+                throw new IllegalStateException("gate failed: " + e.getMessage());
+            }
+            sum.addAndGet(i);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         int32 n = args.length > 0 ? Numbers.parseInt32(args[0]) : 100000;
+        CompletableFuture<boolean> gate = new CompletableFuture<boolean>(); // closed
         AtomicInt64 sum = new AtomicInt64(0);
-        VirtualThread[] threads = new VirtualThread[n];
+        VirtualThread[] tasks = new VirtualThread[(uint64) n];
         for (int32 i = 0; i < n; i = i + 1) {
-            threads[i] = VirtualThread.spawn(new Worker(sum, i));
+            tasks[i] = VirtualThread.spawn(new Task(gate, sum, (int64) i));
         }
+        gate.complete(true); // opened once the n tasks are launched
         for (int32 i = 0; i < n; i = i + 1) {
-            threads[i].join();
+            tasks[i].join();
         }
         System.out.println("virtual threads: " + n + ", sum: " + sum.get());
     }

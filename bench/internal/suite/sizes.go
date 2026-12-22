@@ -14,6 +14,7 @@ const SizesFile = "bench-sizes.txt"
 // Sizes are the benchmark sizes of an algorithm: the argument (or the N of the fasta input) of
 // each table, "-" for no table. SingleList is "all" when the algorithm has one table of every
 // program (no single-thread one), or the labels of multi/ that belong to the single-thread table.
+// The écosystème tables have no column: eco-multi takes Multi, eco-single Single (see Tables).
 type Sizes struct {
 	Multi, Single, SingleList, Opt string
 }
@@ -83,7 +84,10 @@ func WriteSizes(file, algo string, s Sizes) error {
 }
 
 // Tables are the tables of the algorithm with their sizes, in the order of a bench: "all" (one
-// table of every program but the optimized ones) or "multi" and "single", then "opt".
+// table of every program of the "langage pur" category but the optimized ones) or "multi" and
+// "single", then "opt", then the "écosystème" category: "eco-multi" on the multi-thread size,
+// "eco-single" on the single-thread one (with "all", eco-multi is the one table of every
+// écosystème program). The écosystème tables reuse the sizes of the langage pur ones.
 func (s Sizes) Tables() [][2]string {
 	var t [][2]string
 	if s.SingleList == "all" {
@@ -99,22 +103,36 @@ func (s Sizes) Tables() [][2]string {
 	if s.Opt != "-" {
 		t = append(t, [2]string{"opt", s.Opt})
 	}
+	if s.Multi != "-" {
+		t = append(t, [2]string{"eco-multi", s.Multi})
+	}
+	if s.SingleList != "all" && s.Single != "-" {
+		t = append(t, [2]string{"eco-single", s.Single})
+	}
 	return t
 }
 
-// In says whether the program label belongs to the table (all, multi, single or opt).
+// In says whether the program label belongs to the table (all, multi, single, opt, eco-multi or
+// eco-single).
 func (s Sizes) In(table, label string) bool {
+	ecoSingle := strings.HasSuffix(label, "-eco-single")
+	eco := strings.HasSuffix(label, "-eco")
+	pure := !ecoSingle && !eco
 	opt := strings.HasSuffix(label, "-opt")
-	single := strings.HasSuffix(label, "-single") || strings.Contains(" "+s.SingleList+" ", " "+label+" ")
+	single := pure && (strings.HasSuffix(label, "-single") || strings.Contains(" "+s.SingleList+" ", " "+label+" "))
 	switch table {
 	case "all":
-		return !opt
+		return pure && !opt
 	case "opt":
 		return opt
 	case "single":
 		return !opt && single
 	case "multi":
-		return !opt && !single
+		return pure && !opt && !single
+	case "eco-single":
+		return ecoSingle
+	case "eco-multi":
+		return eco || ecoSingle && s.SingleList == "all"
 	}
 	return false
 }
