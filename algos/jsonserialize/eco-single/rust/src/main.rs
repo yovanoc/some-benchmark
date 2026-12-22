@@ -84,11 +84,13 @@ fn main() {
     let n: u64 = std::env::args().nth(1).map_or(1000, |a| a.parse().expect("n: a number"));
     let mut bytes = 0;
     let mut last = Vec::new();
-    for _ in 0..10 {
+    for round in 0..10 {
         let document = build(n);
         let text = serde_json::to_vec(&document).unwrap();
         bytes += text.len();
-        last = text;
+        if round == 9 {
+            last = text;
+        }
     }
     println!("bytes={} crc32={}", bytes, crc32(&last));
 }
