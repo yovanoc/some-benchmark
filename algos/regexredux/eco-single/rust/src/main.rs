@@ -28,11 +28,14 @@ fn replace<'a>(pattern: &str, replacement: &str, seq: &'a [u8]) -> Cow<'a, [u8]>
 }
 
 /// Task 0: the length after the five IUB replacements; task i (1 to 9): the matches of variant i - 1.
-fn task0(seq: Vec<u8>) -> usize {
-    let mut s = seq;
+fn task(i: usize, seq: &[u8]) -> usize {
+    if i > 0 {
+        return count(VARIANTS[i - 1], seq);
+    }
+    let mut s = Cow::Borrowed(seq);
     for (pattern, replacement) in IUB {
         if let Cow::Owned(replaced) = replace(pattern, replacement, &s) {
-            s = replaced;
+            s = Cow::Owned(replaced);
         }
     }
     s.len()
@@ -41,19 +44,15 @@ fn task0(seq: Vec<u8>) -> usize {
 fn main() -> io::Result<()> {
     let mut input = Vec::new();
     io::stdin().lock().read_to_end(&mut input)?;
-    let input_len = input.len();
-    let seq = replace(">.*\n|\n", "", &input).into_owned();
-    drop(input);
-    let seq_len = seq.len();
+    let seq = replace(">.*\n|\n", "", &input);
     let mut results = [0; 10];
-    for i in 1..10 {
-        results[i] = count(VARIANTS[i - 1], &seq);
+    for i in (1..10).chain([0]) {
+        results[i] = task(i, &seq);
     }
-    results[0] = task0(seq);
     let mut out = io::stdout().lock();
     for (variant, result) in VARIANTS.iter().zip(&results[1..]) {
         writeln!(out, "{} {}", variant, result)?;
     }
-    writeln!(out, "\n{}\n{}\n{}", input_len, seq_len, results[0])?;
+    writeln!(out, "\n{}\n{}\n{}", input.len(), seq.len(), results[0])?;
     out.flush()
 }
