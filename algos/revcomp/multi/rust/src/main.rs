@@ -5,7 +5,7 @@
 // taking the contiguous output lines L*t/T to L*(t+1)/T. Reading, splitting into lines and writing
 // stay on the main thread.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::thread;
 
 const LINE: usize = 60;
@@ -59,7 +59,9 @@ fn main() -> io::Result<()> {
     let mut seq: Option<(usize, usize)> = None;
     let mut pos = 0;
     while pos < input.len() {
-        let eol = input[pos..].iter().position(|&b| b == b'\n').map_or(input.len(), |i| pos + i);
+        let mut line = &input[pos..];
+        let n = line.skip_until(b'\n')?;
+        let eol = pos + n - usize::from(input[pos + n - 1] == b'\n');
         let next = (eol + 1).min(input.len());
         if input[pos] == b'>' {
             if let Some((start, end)) = seq {

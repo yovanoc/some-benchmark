@@ -9,7 +9,7 @@
 // BENCH_CPU threads: T-1 fill a sequence while the main thread compacts the next, T fill the last
 // one; with one, everything runs in turn on the main thread.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::mem;
 use std::thread;
 
@@ -74,7 +74,9 @@ fn main() -> io::Result<()> {
         let mut writer: Option<thread::ScopedJoinHandle<io::Result<()>>> = None;
         let mut pos = 0;
         while pos < rest.len() {
-            let eol = rest[pos..].iter().position(|&b| b == b'\n').map_or(rest.len(), |i| pos + i);
+            let mut line = &rest[pos..];
+            let n = line.skip_until(b'\n')?;
+            let eol = pos + n - usize::from(rest[pos + n - 1] == b'\n');
             if rest[pos] == b'>' {
                 let (done, tail) = mem::take(&mut rest).split_at_mut(pos);
                 rest = tail;
