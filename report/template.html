@@ -17,6 +17,7 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
 .band{padding:clamp(24px,4vw,48px) clamp(16px,4vw,48px);max-width:1240px;margin:0 auto}
+.band.wide{max-width:none}
 h1{font-size:clamp(28px,4vw,42px);line-height:1.08;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance;font-weight:700}
 .facts{color:var(--mute);margin:0;font-size:14px}
 .doc table.tc{width:auto;border-collapse:collapse;margin:8px 0 16px}.doc table.tc td,.doc table.tc th{text-align:left;padding:4px 18px 4px 0;border-bottom:1px solid var(--line, #e5e7eb)}
@@ -87,14 +88,17 @@ td .plain{display:inline-block;padding:3px 10px}
 .dist circle{fill:var(--r2);fill-opacity:.45}.det table td.st .dist{display:block}
 .dash{color:var(--mute)}
 tr.det td{background:var(--soft);white-space:normal}tr.det>td{padding:12px 16px}
-.det table{width:auto}
+.det table{width:100%}
 .det td:first-child,.det th:first-child{text-align:left}
-.det table td{white-space:nowrap}.det table td.st,.det th.st{text-align:left;white-space:normal}.det table td.st:last-child,.det th.st:last-child{min-width:7em;max-width:18em}
-.det td,.det th{text-align:right;border:0;padding:3px 14px 3px 0;background:none}
+.det table td{white-space:nowrap}.det table td.st,.det th.st{text-align:left;white-space:normal}
+/* One line per program: the status takes the room left, cut with "…" and shown whole in its tooltip */
+.det th{vertical-align:bottom}
+.det table td.st:last-child,.det th.st:last-child{width:30%;max-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:0}
+.det td,.det th{text-align:right;border:0;padding:3px 10px 3px 0;background:none}
 #podh{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 th .tip,.det .tip,.win .tip,#podh .tip{cursor:help;border-bottom:1px dotted currentColor}
-.src{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--line);border-radius:999px;color:var(--ink);background:var(--bg);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
-.src:hover{border-color:var(--ink)}
+.src{color:inherit;text-decoration:underline;text-decoration-color:var(--mute);text-decoration-thickness:1px;text-underline-offset:3px}
+.src:hover{text-decoration-color:currentColor}
 .src:focus-visible{outline:2px solid var(--r2);outline-offset:2px}
 @media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}.seg span{width:100%}}
 @media(max-width:600px){table{font-size:13px}th,td{padding:6px 5px}td .chip{min-width:0;padding:2px 6px}}
@@ -115,7 +119,7 @@ th .tip,.det .tip,.win .tip,#podh .tip{cursor:help;border-bottom:1px dotted curr
     <div class="pod"><h2 id="podh">Score par langage</h2><div id="pod"></div></div>
   </div>
 </header>
-<main class="band rep" style="padding-top:0">
+<main class="band wide rep" style="padding-top:0">
   <section class="grid">
     <h2 id="gridh"></h2>
     <div class="scroll"><table id="t"></table></div>
@@ -424,17 +428,23 @@ function langTip(l, n) {
 // Run command of a program when it says more than the path of the binary (a JVM and its
 // options, an interpreter and its launcher): shown as the tooltip of the program's name.
 const runOf = p => p.run && p.run.trim().split(/\s+/).length > 1 ? p.run : '';
-const progName = p => runOf(p) ? `<span class="tip" title="${esc('Lancement : ' + runOf(p))}">${esc(p.name)}</span>` : esc(p.name);
+// The name links to the source of the program when the report knows it (srcUrl), its tooltip giving
+// the file and the run command.
+const progName = p => {
+  const u = srcUrl(p), tip = [u && `Code source ↗\n${p.src} @ ${u.ref}`, runOf(p) && 'Lancement : ' + runOf(p)].filter(Boolean).join('\n');
+  return u ? `<a class="src" href="${esc(u.url)}" target="_blank" rel="noopener" title="${esc(tip)}">${esc(p.name)}</a>`
+    : tip ? `<span class="tip" title="${esc(tip)}">${esc(p.name)}</span>` : esc(p.name);
+};
 
 
-function srcLink(p) {
+function srcUrl(p) {
   const s = ALL.source;
   if (!s || !p.src) return '';
   const ref = sel.tag || s.ref;
   const kind = (s.gitlab ? '-/' : '') + (p.srcDir ? 'tree' : 'blob');
   const path = (s.prefix + p.src).split('/').map(encodeURIComponent).join('/');
   const url = `${s.web}/${kind}/${encodeURIComponent(ref)}/${path}`;
-  return `<a class="src" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(p.src + ' @ ' + ref)}">Code ↗</a>`;
+  return {url, ref};
 }
 
 // Method page (#methode): how the score is computed, the rules of each table, and the references.
@@ -672,8 +682,8 @@ function render() {
       const ps = [...r.programs, ...wit].sort((a, b) => a[state.met] - b[state.met]);
       // The distribution of the runs of a program (wall time), on the scale of the row's runs.
       const all = ps.flatMap(p => p.w || []), lo = Math.min(...all), hi = Math.max(...all);
-      const strip = (v, r) => !v || !v.length ? '–' : `<svg class="dist" width="160" height="14" viewBox="0 0 160 14" role="img" aria-label="${esc(`${v.length} manches, de ${Math.min(...v).toFixed(3)} à ${Math.max(...v).toFixed(3)} s`)}" title="${esc(`${v.length} manches, triées (s)\n${Array.from(Float64Array.from(v).sort(), x => x.toFixed(3)).join('  ')}`)}">${
-        v.map(x => `<circle cx="${(4 + 152 * (hi > lo ? Math.log(x / lo) / Math.log(hi / lo) : 0.5)).toFixed(1)}" cy="7" r="2.5"/>`).join('')}</svg>`;
+      const strip = (v, r) => !v || !v.length ? '–' : `<svg class="dist" width="120" height="14" viewBox="0 0 120 14" role="img" aria-label="${esc(`${v.length} manches, de ${Math.min(...v).toFixed(3)} à ${Math.max(...v).toFixed(3)} s`)}" title="${esc(`${v.length} manches, triées (s)\n${Array.from(Float64Array.from(v).sort(), x => x.toFixed(3)).join('  ')}`)}">${
+        v.map(x => `<circle cx="${(4 + 112 * (hi > lo ? Math.log(x / lo) / Math.log(hi / lo) : 0.5)).toFixed(1)}" cy="7" r="2.5"/>`).join('')}</svg>`;
       // Status of a program: why it is not ranked (report-exclude.txt, foreign libraries) or not
       // measured (slower than MAX_TIME, failed), [text, tip, true]; otherwise its rank in the row,
       // that of its cell, always on the cost, the main ranking (§9.3, §10.2), whatever the measure shown.
@@ -689,10 +699,11 @@ function render() {
         : wit.includes(p) ? ['témoin, non classé', 'Témoin\nProgramme single ou multi mesuré dans les mêmes manches que les programmes opt, à la même taille : un programme opt doit être plus rapide de 3 % au moins que le meilleur de son langage (SPEC §5.4).', true]
         : p.opt ? (([t, tip]) => [[t, p.opt.startsWith('Conforme') ? 'conforme au §5.4' : p.opt.startsWith('Copie') ? 'copie justifiée (§5.4)' : 'sans témoin (§5.4)'].filter(Boolean).join(' ; '), [tip, p.opt].filter(Boolean).join('\n\n')])(placed(p))
         : placed(p);
-      const stCell = ([text, tip]) => `<td class="st"${tip && tip !== text ? ` title="${esc(tip)}"` : ''}>${esc(text)}</td>`;
-      det = `<tr class="det"><td colspan="${langs.length + 1}"><table><thead><tr><th>Programme</th><th title="Temps réel × mémoire de chaque manche, médiane : le classement principal (SPEC §9.3)">Mémoire × temps</th><th title="Médiane des manches">Temps réel</th><th title="Intervalle de confiance à 95 % de la médiane, lu sur les rangs des manches (SPEC §10.1)">IC 95 %</th><th class="st" title="Les temps de chaque manche, de gauche (plus rapide) à droite : deux modes ne se voient pas dans un intervalle (SPEC §10.1)">Distribution</th><th>Temps CPU</th><th>Mémoire</th><th title="Part du temps CPU passée dans des bibliothèques écrites dans un autre langage (perf, make foreign) ; au-delà de ${FOREIGN_MAX} %, hors classement">Libs ext.</th><th>Exécutions</th><th></th><th class="st">Statut</th></tr></thead><tbody>${
-        ps.map(p => { const st = status(p); return `<tr${st[2] ? ' class="excl"' : ''}><td>${progName(p)}${p.note ? ` <span class="tip" title="${esc(noteText(p.note))}">†</span>` : ''}</td><td>${Number.isFinite(p.cost) ? fmtCost(p.cost) + ' Mio·s' : '–'}</td><td>${p.wall.toFixed(3)} s</td><td>${(ci => ci ? `${ci[0].toFixed(3)} – ${ci[1].toFixed(3)}` : `<span class="tip" title="${esc(noCI(p.w))}">–</span>`)(medianCI(p.w))}</td><td class="st">${strip(p.w, r)}</td><td>${p.cpu.toFixed(3)} s</td><td>${p.mem.toFixed(1)} Mio</td><td${p.foreign ? ` title="${esc(foreignTip(p.foreign))}"` : ''}>${p.foreign ? p.foreign.pct.toFixed(1) + ' %' : '–'}</td><td>${p.runs - p.failed}/${p.runs}</td><td>${srcLink(p)}</td>${stCell(st)}</tr>`; }).join('')
-      }${r.slow.map(s => `<tr class="excl"><td>${esc(s.name)}</td><td>—</td><td>—</td><td></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>${srcLink(s)}</td>${stCell([s.failed ? `échec (${failText(s.failed)}) : non mesuré, absent du score de son langage` : `plus de ${rowMax(r)} s : non mesuré, compté ${rowMax(r)} s`, ''])}</tr>`).join('')}</tbody></table></td></tr>`;
+      // The status on one line, cut if too long: its tooltip gives the whole text, then the details.
+      const stCell = ([text, tip]) => { const t = [text, tip && tip !== text ? tip : ''].filter(Boolean).join('\n\n'); return `<td class="st"${t ? ` title="${esc(t)}"` : ''}>${esc(text)}</td>`; };
+      det = `<tr class="det"><td colspan="${langs.length + 1}"><table><thead><tr><th>Programme</th><th title="Temps réel × mémoire de chaque manche, médiane : le classement principal (SPEC §9.3)">Mémoire × temps</th><th title="Médiane des manches ; son intervalle de confiance à 95 % au survol (SPEC §10.1)">Temps réel</th><th class="st" title="Les temps de chaque manche, de gauche (plus rapide) à droite : deux modes ne se voient pas dans un intervalle (SPEC §10.1)">Distribution</th><th>Temps CPU</th><th>Mémoire</th><th title="Part du temps CPU passée dans des bibliothèques écrites dans un autre langage (perf, make foreign) ; au-delà de ${FOREIGN_MAX} %, hors classement">Libs ext.</th><th>Exécutions</th><th class="st">Statut</th></tr></thead><tbody>${
+        ps.map(p => { const st = status(p); return `<tr${st[2] ? ' class="excl"' : ''}><td>${progName(p)}${p.note ? ` <span class="tip" title="${esc(noteText(p.note))}">†</span>` : ''}</td><td>${Number.isFinite(p.cost) ? fmtCost(p.cost) + ' Mio·s' : '–'}</td><td title="${esc((ci => `Temps réel : ${p.wall.toFixed(3)} s, médiane\n` + (ci ? `IC 95 % : ${ci[0].toFixed(3)} – ${ci[1].toFixed(3)} s` : noCI(p.w)))(medianCI(p.w)))}">${p.wall.toFixed(3)} s</td><td class="st">${strip(p.w, r)}</td><td>${p.cpu.toFixed(3)} s</td><td>${p.mem.toFixed(1)} Mio</td><td${p.foreign ? ` title="${esc(foreignTip(p.foreign))}"` : ''}>${p.foreign ? p.foreign.pct.toFixed(1) + ' %' : '–'}</td><td>${p.runs - p.failed}/${p.runs}</td>${stCell(st)}</tr>`; }).join('')
+      }${r.slow.map(s => `<tr class="excl"><td>${progName(s)}</td><td>—</td><td>—</td><td></td><td>—</td><td>—</td><td>—</td><td>—</td>${stCell([s.failed ? `échec (${failText(s.failed)}) : non mesuré, absent du score de son langage` : `plus de ${rowMax(r)} s : non mesuré, compté ${rowMax(r)} s`, ''])}</tr>`).join('')}</tbody></table></td></tr>`;
     }
     return `<tr class="row" tabindex="0" data-k="${esc(key)}" aria-expanded="${open}"><td><b>${esc(r.algo)}</b><small title="${esc(r.size)}">${esc(fmtSize(r.size))}${r.stdoutSha256 ? ' · sortie vérifiée' : ''}</small></td>${tds}</tr>${det}`;
   });
@@ -741,7 +752,7 @@ function renderStartup() {
   const t = document.getElementById('t');
   t.classList.add('unranked', 'startup');
   t.innerHTML = `<thead><tr><th>Langage</th><th>Mémoire × temps</th><th>Temps réel</th><th>Temps CPU</th><th>Mémoire</th></tr></thead><tbody>` +
-    (progs.length ? progs.map(p => `<tr><td><b>${esc(langName(p.lang))}</b></td>${['cost', 'wall', 'cpu', 'mem'].map(m => `<td>${cell(p, m)}</td>`).join('')}</tr>`).join('')
+    (progs.length ? progs.map(p => `<tr><td><b>${progName({...p, name: langName(p.lang)})}</b></td>${['cost', 'wall', 'cpu', 'mem'].map(m => `<td>${cell(p, m)}</td>`).join('')}</tr>`).join('')
       : `<tr><td colspan="5" class="dash">Aucun programme vide mesuré pour ce tableau.</td></tr>`) + '</tbody>';
   controls();
 }

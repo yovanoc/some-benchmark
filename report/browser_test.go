@@ -72,7 +72,7 @@ func TestDOM(t *testing.T) {
 	// The programs that do nothing (SPEC §9.3), under the single-thread tables only.
 	data["startup"] = map[string]any{"single": map[string]any{"algo": "startup", "rounds": 30, "programs": []any{
 		map[string]any{"name": "java-single", "lang": "java", "w": []float64{0.046, 0.045, 0.044}, "m": []float64{40, 41, 42}},
-		map[string]any{"name": "c-single", "lang": "c", "w": []float64{0.0008, 0.0009, 0.0007}, "m": []float64{1.5, 1.5, 1.5}}}}}
+		map[string]any{"name": "c-single", "lang": "c", "src": "algos/startup/single/c/main.c", "w": []float64{0.0008, 0.0009, 0.0007}, "m": []float64{1.5, 1.5, 1.5}}}}}
 	data["spec"] = `<h1>Spécification</h1><h2 id="10-classement-et-score">10. Classement et score</h2><h3 id="54-opt">5.4 opt</h3>`
 	payload, _ := json.Marshal(data)
 	page := strings.Replace(string(template), "/*DATA*/null", string(payload), 1)
@@ -110,6 +110,8 @@ assert(!vide.hidden, 'empty-program button with its results');
 vide.click();
 const up = [...document.querySelectorAll('#t tbody tr')].map(tr => tr.textContent).join('|');
 assert(vide.getAttribute('aria-pressed') === 'true' && !document.querySelector('#met [aria-pressed="true"]') && document.querySelector('#podh').textContent === 'Non classé' && document.querySelector('#pod').textContent.includes('part fixe') && document.querySelector('#t').classList.contains('unranked') && document.querySelectorAll('#pod .r').length === 0, 'empty program: not ranked');
+const link = document.querySelector('#t tbody a.src');
+assert(link && link.textContent === 'C' && link.href.includes('/blob/') && link.href.endsWith('algos/startup/single/c/main.c'), 'empty program: the language links to its code');
 assert(up === 'C0,00120 Mio·s0,8 ms–1,5 Mio|Java1,84 Mio·s45 ms–41,0 Mio', 'empty program table: ' + up);
 document.querySelector('#tbl [data-v="opt"]').click();
 assert(document.querySelector('#met [data-v="cost"]').getAttribute('aria-pressed') === 'true' && !document.querySelector('#t').classList.contains('startup'), 'back to the cost without empty-program results');
@@ -126,7 +128,9 @@ document.querySelector('#met [data-v="cost"]').click();
 assert(document.querySelector('#gridh').textContent.includes('Mémoire × temps') && document.querySelectorAll('#pod .r').length > 0 && document.querySelector('#podh').textContent === 'Score en mémoire × temps (×1 = Rust)', 'cost metric: ranked and scored');
 assert([...document.querySelectorAll('#t td[title]')].some(td => /s de temps réel × .* Mio de mémoire/.test(td.title)) && [...document.querySelectorAll('#pod .r')].some(d => /Face à Rust : temps réel ×.*, mémoire ×/.test(d.title)), 'cost split in the tooltips');
 row().click();
-assert([...document.querySelectorAll('.det th')].some(th => th.textContent === 'Mémoire × temps') && /Mio·s/.test(document.querySelector('.det tbody').textContent), 'cost column in the details');
+assert([...document.querySelectorAll('.det th')].some(th => th.textContent === 'Mémoire × temps') && /\d Mio·s/.test(document.querySelector('.det tbody').textContent), 'cost column in the details, units after the numbers');
+assert(![...document.querySelectorAll('.det th')].some(th => /IC 95|^$/.test(th.textContent)) && [...document.querySelectorAll('.det td[title]')].some(td => /^Temps réel : .*\n(IC 95 %|.*manche)/.test(td.title)), 'interval of the median in the tooltip of the wall time');
+assert(!/Code ↗/.test(document.querySelector('.det').textContent), 'no Code button: the name is the link');
 row().click();
 document.querySelector('#met [data-v="wall"]').click();
 assert(document.querySelectorAll('#pod .r').length > 0, 'wall time: ranked');

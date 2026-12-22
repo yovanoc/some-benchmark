@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,10 @@ func Build(root, cpu string) (*Data, error) {
 	}
 
 	if err := attachSources(root, all); err != nil {
+		return nil, err
+	}
+	// The programs that do nothing link to their code too.
+	if err := attachSources(root, slices.Collect(maps.Values(startup))); err != nil {
 		return nil, err
 	}
 	if len(startup) > 0 {
