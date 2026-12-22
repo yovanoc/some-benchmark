@@ -23,8 +23,8 @@ fn count(pattern: &str, seq: &[u8]) -> usize {
     Regex::new(pattern).unwrap().find_iter(seq).count()
 }
 
-fn replace<'a>(pattern: &str, replacement: &str, seq: &'a [u8]) -> Cow<'a, [u8]> {
-    Regex::new(pattern).unwrap().replace_all(seq, replacement.as_bytes())
+fn replace(pattern: &str, replacement: &str, seq: &[u8]) -> Vec<u8> {
+    Regex::new(pattern).unwrap().replace_all(seq, replacement.as_bytes()).into_owned()
 }
 
 /// Task 0: the length after the five IUB replacements; task i (1 to 9): the matches of variant i - 1.
@@ -34,9 +34,7 @@ fn task(i: usize, seq: &[u8]) -> usize {
     }
     let mut s = Cow::Borrowed(seq);
     for (pattern, replacement) in IUB {
-        if let Cow::Owned(replaced) = replace(pattern, replacement, &s) {
-            s = Cow::Owned(replaced);
-        }
+        s = Cow::Owned(replace(pattern, replacement, &s));
     }
     s.len()
 }
