@@ -53,14 +53,14 @@ fn random(out: &mut impl Write, rng: &mut Random, header: &str, symbols: &[u8], 
         cumulative.push(sum);
     }
     out.write_all(header.as_bytes())?;
-    let k = symbols.len();
+    let thresholds = &cumulative[..symbols.len() - 1];
     let mut line = [0u8; LINE + 1];
     while count > 0 {
         let n = count.min(LINE);
         for c in &mut line[..n] {
             let r = rng.next();
             let mut j = 0;
-            while j < k - 1 && r >= cumulative[j] {
+            while j < thresholds.len() && r >= thresholds[j] {
                 j += 1;
             }
             *c = symbols[j];

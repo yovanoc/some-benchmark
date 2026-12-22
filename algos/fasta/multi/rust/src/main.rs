@@ -55,11 +55,11 @@ fn threads() -> usize {
 
 // The nucleotides of whole lines: the draws in r, the lines of 61 bytes in out.
 fn lines(r: &[f64], out: &mut [u8], cumulative: &[f64], symbols: &[u8]) {
-    let k = symbols.len();
+    let thresholds = &cumulative[..symbols.len() - 1];
     for (values, line) in r.chunks(LINE).zip(out.chunks_mut(LINE + 1)) {
         for (c, &x) in line.iter_mut().zip(values) {
             let mut j = 0;
-            while j < k - 1 && x >= cumulative[j] {
+            while j < thresholds.len() && x >= thresholds[j] {
                 j += 1;
             }
             *c = symbols[j];
